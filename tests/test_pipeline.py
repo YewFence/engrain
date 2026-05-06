@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -33,6 +34,221 @@ class PipelineTest(unittest.TestCase):
             self.assertEqual(len(kept), 1)
             self.assertIn("i has a problem", kept[0].text)
 
+    def test_codex_loader_skips_injections_and_subagents(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            normal = root / "codex.jsonl"
+            normal.write_text(
+                "\n".join(
+                    json.dumps(row)
+                    for row in [
+                        {
+                            "timestamp": "2026-05-01T10:00:00Z",
+                            "type": "session_meta",
+                            "payload": {"id": "session-1", "cwd": "/tmp/project"},
+                        },
+                        {
+                            "timestamp": "2026-05-01T10:00:01Z",
+                            "type": "response_item",
+                            "payload": {
+                                "type": "message",
+                                "role": "user",
+                                "content": "# AGENTS.md instructions for /tmp/project\n<INSTRUCTIONS>Always answer in English.</INSTRUCTIONS>",
+                            },
+                        },
+                        {
+                            "timestamp": "2026-05-01T10:00:02Z",
+                            "type": "response_item",
+                            "payload": {
+                                "type": "message",
+                                "role": "user",
+                                "content": "<environment_context>\n  <cwd>/tmp/project</cwd>\n</environment_context>",
+                            },
+                        },
+                        {
+                            "timestamp": "2026-05-01T10:00:03Z",
+                            "type": "response_item",
+                            "payload": {
+                                "type": "message",
+                                "role": "user",
+                                "content": "i has a problem and it works in my local.",
+                            },
+                        },
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            subagent = root / "subagent.jsonl"
+            subagent.write_text(
+                "\n".join(
+                    json.dumps(row)
+                    for row in [
+                        {
+                            "timestamp": "2026-05-01T10:00:00Z",
+                            "type": "session_meta",
+                            "payload": {
+                                "id": "subagent-session",
+                                "cwd": "/tmp/project",
+                                "source": {"subagent": {"thread_spawn": {"parent_thread_id": "parent"}}},
+                            },
+                        },
+                        {
+                            "timestamp": "2026-05-01T10:00:01Z",
+                            "type": "response_item",
+                            "payload": {
+                                "type": "message",
+                                "role": "user",
+                                "content": "I has a subagent task and it works in my local.",
+                            },
+                        },
+                    ]
+                ),
+                encoding="utf-8",
+            )
+
+            prepared = [prepare_input(record) for record in get_loader("codex").load(root)]
+            kept = [record for record in prepared if record]
+
+            self.assertEqual(len(kept), 1)
+            self.assertEqual(kept[0].session_id, "session-1")
+            self.assertIn("i has a problem", kept[0].text)
+
+    def test_claude_loader_skips_tool_results_and_command_messages(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "session.jsonl"
+            rows = [
+                {
+                    "type": "user",
+                    "sessionId": "claude-session",
+                    "cwd": "/tmp/project",
+                    "timestamp": "2026-05-01T10:00:00Z",
+                    "message": {
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "tool_result",
+                                "content": "File written successfully and it works in my local.",
+                            }
+                        ],
+                    },
+                },
+                {
+                    "type": "user",
+                    "sessionId": "claude-session",
+                    "cwd": "/tmp/project",
+                    "timestamp": "2026-05-01T10:00:01Z",
+                    "message": {
+                        "role": "user",
+                        "content": "<command-name>/clear</command-name>\n<command-message>clear</command-message>",
+                    },
+                },
+                {
+                    "type": "user",
+                    "sessionId": "claude-session",
+                    "cwd": "/tmp/project",
+                    "timestamp": "2026-05-01T10:00:02Z",
+                    "message": {
+                        "role": "user",
+                        "content": "i has a problem and it works in my local.",
+                    },
+                },
+            ]
+            path.write_text("\n".join(json.dumps(row) for row in rows), encoding="utf-8")
+
+            prepared = [prepare_input(record) for record in get_loader("claude-code").load(path)]
+            kept = [record for record in prepared if record]
+
+            self.assertEqual(len(kept), 1)
+            self.assertEqual(kept[0].session_id, "claude-session")
+            self.assertIn("i has a problem", kept[0].text)
+
+    def test_opencode_sqlite_loader_reads_user_text_parts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "opencode.db"
+            conn = sqlite3.connect(db_path)
+            try:
+                conn.executescript(
+                    """
+                    CREATE TABLE message (
+                        id TEXT PRIMARY KEY,
+                        session_id TEXT NOT NULL,
+                        time_created INTEGER NOT NULL,
+                        data TEXT NOT NULL
+                    );
+                    CREATE TABLE part (
+                        id TEXT PRIMARY KEY,
+                        session_id TEXT NOT NULL,
+                        message_id TEXT NOT NULL,
+                        time_created INTEGER NOT NULL,
+                        data TEXT NOT NULL
+                    );
+                    """
+                )
+                conn.execute(
+                    "INSERT INTO message (id, session_id, time_created, data) VALUES (?, ?, ?, ?)",
+                    ("msg_user", "ses_1", 1_771_061_953_000, json.dumps({"role": "user"})),
+                )
+                conn.execute(
+                    "INSERT INTO message (id, session_id, time_created, data) VALUES (?, ?, ?, ?)",
+                    ("msg_assistant", "ses_1", 1_771_061_954_000, json.dumps({"role": "assistant"})),
+                )
+                conn.execute(
+                    "INSERT INTO part (id, session_id, message_id, time_created, data) VALUES (?, ?, ?, ?, ?)",
+                    (
+                        "part_user",
+                        "ses_1",
+                        "msg_user",
+                        1_771_061_953_000,
+                        json.dumps({"type": "text", "text": "i has a problem and it works in my local."}),
+                    ),
+                )
+                conn.execute(
+                    "INSERT INTO part (id, session_id, message_id, time_created, data) VALUES (?, ?, ?, ?, ?)",
+                    (
+                        "part_assistant",
+                        "ses_1",
+                        "msg_assistant",
+                        1_771_061_954_000,
+                        json.dumps({"type": "text", "text": "I have a problem and it works locally."}),
+                    ),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            prepared = [prepare_input(record) for record in get_loader("opencode").load(db_path)]
+            kept = [record for record in prepared if record]
+
+            self.assertEqual(len(kept), 1)
+            self.assertEqual(kept[0].session_id, "ses_1")
+            self.assertIn("i has a problem", kept[0].text)
+
+    def test_duplicate_import_keeps_source_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp) / "db.sqlite3")
+            store.init()
+            try:
+                path_one = make_jsonl(tmp, "i has a problem in my local.")
+                raw_one = get_loader("codex").load(path_one)[0]
+                prepared_one = prepare_input(raw_one)
+                self.assertIsNotNone(prepared_one)
+                input_id = store.add_input(prepared_one)
+                self.assertIsNotNone(input_id)
+
+                raw_two = get_loader("codex").load(make_jsonl(tmp, "i has a problem in my local.", "session-2.jsonl"))[0]
+                prepared_two = prepare_input(raw_two)
+                self.assertIsNotNone(prepared_two)
+                self.assertEqual(prepared_one.content_hash, prepared_two.content_hash)
+                self.assertIsNone(store.add_input(prepared_two))
+
+                row = store.get_input(input_id)
+                self.assertIsNotNone(row)
+                metadata = json.loads(row["metadata"])
+                self.assertEqual(metadata["source_count"], 2)
+                self.assertEqual(len(metadata["duplicate_sources"]), 1)
+            finally:
+                store.close()
+
     def test_pipeline_creates_pattern_and_review(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "db.sqlite3"
@@ -59,12 +275,14 @@ class PipelineTest(unittest.TestCase):
                 review = generate_daily_review(store, limit=3)
                 self.assertIn(GENERATED_MARKER, review)
                 self.assertIn("I have", review)
+                second_review = generate_daily_review(store, limit=3)
+                self.assertIn("No learning events are ready for review yet.", second_review)
             finally:
                 store.close()
 
 
-def make_jsonl(tmp: str, content: str) -> Path:
-    path = Path(tmp) / "session.jsonl"
+def make_jsonl(tmp: str, content: str, name: str = "session.jsonl") -> Path:
+    path = Path(tmp) / name
     path.write_text(json.dumps({"role": "user", "content": content}), encoding="utf-8")
     return path
 

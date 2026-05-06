@@ -54,8 +54,33 @@ class Store:
                 ),
             )
             if cursor.rowcount == 0:
+                self.merge_duplicate_source(record)
                 return None
             return int(cursor.lastrowid)
+
+    def merge_duplicate_source(self, record: Any) -> None:
+        row = self.conn.execute(
+            "SELECT id, metadata FROM inputs WHERE content_hash = ?",
+            (record.content_hash,),
+        ).fetchone()
+        if not row:
+            return
+        try:
+            metadata = json.loads(row["metadata"])
+        except json.JSONDecodeError:
+            metadata = {}
+        duplicate_sources = metadata.get("duplicate_sources")
+        if not isinstance(duplicate_sources, list):
+            duplicate_sources = []
+        summary = record.source_summary() if hasattr(record, "source_summary") else f"{record.source_type}:{record.source_id}"
+        if summary not in duplicate_sources:
+            duplicate_sources.append(summary)
+        metadata["duplicate_sources"] = duplicate_sources
+        metadata["source_count"] = 1 + len(duplicate_sources)
+        self.conn.execute(
+            "UPDATE inputs SET metadata = ? WHERE id = ?",
+            (json.dumps(metadata, ensure_ascii=True), row["id"]),
+        )
 
     def get_input(self, input_id: int) -> sqlite3.Row | None:
         return self.conn.execute("SELECT * FROM inputs WHERE id = ?", (input_id,)).fetchone()
@@ -219,10 +244,11 @@ class Store:
                 FROM error_patterns p
                 JOIN review_states rs ON rs.object_type = 'pattern' AND rs.object_id = p.id
                 WHERE rs.due_at <= ?
+                  AND (p.cooldown_until IS NULL OR p.cooldown_until <= ?)
                 ORDER BY p.priority DESC, p.trigger_count DESC, rs.lapse_count DESC
                 LIMIT ?
                 """,
-                (now, limit),
+                (now, now, limit),
             )
         )
 
@@ -239,7 +265,7 @@ class Store:
 
     def top_patterns_for_review(self, day_prefix: str | None = None, limit: int = 3) -> list[sqlite3.Row]:
         date_filter = ""
-        params: list[Any] = []
+        params: list[Any] = [utc_now()]
         if day_prefix:
             date_filter = "AND substr(e.created_at, 1, 10) = ?"
             params.append(day_prefix)
@@ -253,7 +279,9 @@ class Store:
                     GROUP_CONCAT(e.id) AS event_ids
                 FROM error_patterns p
                 JOIN learning_events e ON e.pattern_id = p.id
-                WHERE e.ignored = 0 {date_filter}
+                WHERE e.ignored = 0
+                  AND (p.cooldown_until IS NULL OR p.cooldown_until <= ?)
+                  {date_filter}
                 GROUP BY p.id
                 ORDER BY p.priority DESC, p.trigger_count DESC, p.last_triggered_at DESC
                 LIMIT ?
