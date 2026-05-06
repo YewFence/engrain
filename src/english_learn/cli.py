@@ -167,6 +167,7 @@ def cmd_practice(args: argparse.Namespace, config: AppConfig) -> int:
         print(prompt)
         if pattern_id and args.result:
             record_review_result(store, pattern_id, args.result)
+            store.record_latest_practice_result(pattern_id, args.result)
             print(f"Recorded result {args.result} for pattern {pattern_id}")
         return 0
     finally:

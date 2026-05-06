@@ -8,8 +8,11 @@ from pathlib import Path
 
 from english_learn.analyze import analyze_input
 from english_learn.db import Store
+from english_learn.exporters import export_handbook
 from english_learn.loaders import get_loader
+from english_learn.mcp_contract import contract
 from english_learn.precheck import Prechecker
+from english_learn.practice import generate_practice
 from english_learn.review import generate_daily_review
 from english_learn.sanitize import GENERATED_MARKER, prepare_input
 
@@ -275,10 +278,62 @@ class PipelineTest(unittest.TestCase):
                 review = generate_daily_review(store, limit=3)
                 self.assertIn(GENERATED_MARKER, review)
                 self.assertIn("I have", review)
+                reviewed_events = [
+                    event
+                    for pattern in store.all_patterns(limit=10)
+                    for event in store.events_for_pattern(int(pattern["id"]), limit=10)
+                    if event["reviewed_in_daily"]
+                ]
+                self.assertGreaterEqual(len(reviewed_events), 1)
                 second_review = generate_daily_review(store, limit=3)
                 self.assertIn("No learning events are ready for review yet.", second_review)
+                handbook_path = export_handbook(store, Path(tmp) / "exports")
+                handbook = handbook_path.read_text(encoding="utf-8")
+                self.assertIn(GENERATED_MARKER, handbook)
+                self.assertIn("Practice:", handbook)
             finally:
                 store.close()
+
+    def test_practice_records_latest_result(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp) / "db.sqlite3")
+            store.init()
+            try:
+                raw = get_loader("codex").load(make_jsonl(tmp, "i has a problem in my local."))[0]
+                prepared = prepare_input(raw)
+                self.assertIsNotNone(prepared)
+                input_id = store.add_input(prepared)
+                self.assertIsNotNone(input_id)
+                row = store.get_input(input_id)
+                self.assertIsNotNone(row)
+                issues = Prechecker().check(row["text"], input_id)
+                store.add_candidates(issues)
+                events = analyze_input(row, store.candidates_for_input(input_id))
+                for event in events:
+                    store.add_learning_event(event)
+                store.mark_input_analyzed(input_id)
+
+                pattern_id, prompt = generate_practice(store, rounds=4)
+                self.assertIsNotNone(pattern_id)
+                self.assertIn("After practice", prompt)
+                updated = store.record_latest_practice_result(int(pattern_id), "good")
+                self.assertTrue(updated)
+                session = store.latest_practice_session(int(pattern_id))
+                self.assertIsNotNone(session)
+                self.assertEqual(session["result"], "good")
+            finally:
+                store.close()
+
+    def test_mcp_contract_declares_privacy_and_schemas(self) -> None:
+        spec = contract()
+        self.assertIn("raw_history_policy", spec["privacy"])
+        self.assertIn("LearningEvent", spec["schemas"])
+        self.assertIn("ReviewState", spec["schemas"])
+        for tool in spec["tools"]:
+            self.assertIn("request", tool)
+            self.assertIn("response", tool)
+            self.assertIn("errors", tool)
+            self.assertIn("privacy", tool)
 
 
 def make_jsonl(tmp: str, content: str, name: str = "session.jsonl") -> Path:

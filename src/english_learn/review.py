@@ -60,6 +60,7 @@ def generate_daily_review(store: Store, day: str | None = None, limit: int = 3, 
             ]
         )
         cooldown_until = (datetime.now(UTC) + timedelta(days=cooldown_days)).replace(microsecond=0).isoformat()
+        store.mark_pattern_events_reviewed(int(pattern["id"]))
         store.set_pattern_cooldown(int(pattern["id"]), cooldown_until)
 
     return "\n".join(lines)

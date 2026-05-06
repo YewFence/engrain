@@ -279,6 +279,20 @@ class Store:
         )
         return [event_input_view(event, input_row) for event, input_row in self.session.execute(statement).all()]
 
+    def mark_pattern_events_reviewed(self, pattern_id: int) -> None:
+        rows = list(
+            self.session.scalars(
+                select(LearningEventModel).where(
+                    LearningEventModel.pattern_id == pattern_id,
+                    LearningEventModel.ignored.is_(False),
+                )
+            )
+        )
+        for row in rows:
+            row.reviewed_in_daily = True
+        if rows:
+            self.session.commit()
+
     def all_patterns(self, limit: int = 100) -> list[ErrorPatternModel]:
         return list(
             self.session.scalars(
@@ -330,6 +344,27 @@ class Store:
         self.session.add(row)
         self.session.commit()
         return int(row.id)
+
+    def record_latest_practice_result(self, pattern_id: int, result: str) -> bool:
+        row = self.session.scalar(
+            select(PracticeSessionModel)
+            .where(PracticeSessionModel.pattern_id == pattern_id)
+            .order_by(PracticeSessionModel.id.desc())
+            .limit(1)
+        )
+        if not row:
+            return False
+        row.result = result
+        self.session.commit()
+        return True
+
+    def latest_practice_session(self, pattern_id: int) -> PracticeSessionModel | None:
+        return self.session.scalar(
+            select(PracticeSessionModel)
+            .where(PracticeSessionModel.pattern_id == pattern_id)
+            .order_by(PracticeSessionModel.id.desc())
+            .limit(1)
+        )
 
     def stats(self) -> dict[str, int]:
         return {

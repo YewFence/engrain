@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from .db import Store
-from .review import generate_daily_review
+from .review import generate_daily_review, practice_suggestion
 from .sanitize import GENERATED_MARKER
 
 
@@ -42,6 +42,7 @@ def export_handbook(store: Store, export_dir: Path, limit: int = 100) -> Path:
                 f"Rule: {pattern['reusable_rule']}",
                 f"Severity: {pattern['severity']}",
                 f"Triggers: {pattern['trigger_count']}",
+                f"Practice: {practice_suggestion(pattern['issue_type'], pattern['reusable_rule'])}",
                 "",
             ]
         )
