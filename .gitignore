@@ -1,0 +1,6 @@
+.venv/
+__pycache__/
+*.py[cod]
+.english-learn/
+exports/english-learn/
+.pytest_cache/
