@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from sqlite3 import Row
+from typing import Any
 
 
 RESULT_INTERVALS = {
@@ -12,7 +12,7 @@ RESULT_INTERVALS = {
 }
 
 
-def schedule_review(row: Row, result: str) -> tuple[str, float, float]:
+def schedule_review(row: Any, result: str) -> tuple[str, float, float]:
     normalized = result.lower().strip()
     if normalized not in RESULT_INTERVALS:
         raise ValueError("review result must be one of again, hard, good, easy")
@@ -39,7 +39,7 @@ def schedule_review(row: Row, result: str) -> tuple[str, float, float]:
     return due.replace(microsecond=0).isoformat(), round(stability, 3), round(difficulty, 3)
 
 
-def priority_score(pattern: Row) -> float:
+def priority_score(pattern: Any) -> float:
     severity = float(pattern["severity"])
     trigger_count = float(pattern["trigger_count"])
     lapse_count = float(pattern["lapse_count"] if "lapse_count" in pattern.keys() else 0)

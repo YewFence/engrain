@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from sqlite3 import Row
+from typing import Any
 
 from .db import Store
 
@@ -18,12 +18,12 @@ def generate_practice(store: Store, rounds: int = 4) -> tuple[int | None, str]:
     return int(pattern["id"]), prompt
 
 
-def first_pattern(store: Store) -> Row | None:
+def first_pattern(store: Store) -> Any | None:
     patterns = store.all_patterns(limit=1)
     return patterns[0] if patterns else None
 
 
-def build_prompt(pattern: Row, examples: list[Row], rounds: int) -> str:
+def build_prompt(pattern: Any, examples: list[Any], rounds: int) -> str:
     lines = [
         f"Practice target: {pattern['title']}",
         "",

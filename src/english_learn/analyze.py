@@ -2,12 +2,12 @@ from __future__ import annotations
 
 import json
 import re
-from sqlite3 import Row
+from typing import Any
 
 from .models import LearningEvent
 
 
-def analyze_input(input_row: Row, candidate_rows: list[Row]) -> list[LearningEvent]:
+def analyze_input(input_row: Any, candidate_rows: list[Any]) -> list[LearningEvent]:
     text = input_row["text"]
     source_summary = f"{input_row['source_type']}:{input_row['session_id']}:{input_row['source_id']}@{input_row['source_path']}"
     candidates = [candidate_from_row(row) for row in candidate_rows]
@@ -44,14 +44,17 @@ def analyze_input(input_row: Row, candidate_rows: list[Row]) -> list[LearningEve
     return [event for event in events if not event.ignored]
 
 
-def candidate_from_row(row: Row) -> dict[str, object]:
+def candidate_from_row(row: Any) -> dict[str, object]:
+    replacements = row["replacements"]
+    if isinstance(replacements, str):
+        replacements = json.loads(replacements)
     return {
         "rule_id": row["rule_id"],
         "category": row["category"],
         "message": row["message"],
         "offset": row["offset"],
         "length": row["length"],
-        "replacements": json.loads(row["replacements"]),
+        "replacements": replacements,
         "confidence": row["confidence"],
     }
 

@@ -5,7 +5,10 @@ description = "Local-first English learning agent for real user writing."
 readme = "vision.md"
 requires-python = ">=3.11"
 authors = [{ name = "yewfence" }]
-dependencies = []
+dependencies = [
+    "alembic>=1.18.4",
+    "sqlalchemy>=2.0.49",
+]
 
 [project.scripts]
 english-learn = "english_learn.cli:main"

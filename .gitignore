@@ -4,3 +4,6 @@ __pycache__/
 .english-learn/
 exports/english-learn/
 .pytest_cache/
+dist/
+build/
+*.egg-info/

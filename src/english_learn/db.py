@@ -1,74 +1,72 @@
 from __future__ import annotations
 
-import json
-import sqlite3
 from pathlib import Path
 from typing import Any, Iterable
 
-from .models import CandidateIssue, LearningEvent, utc_now
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import create_engine, event, func, select
+from sqlalchemy.engine import Engine
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.orm import Session, sessionmaker
 
-SCHEMA_VERSION = 1
+from .models import CandidateIssue, LearningEvent, utc_now
+from .orm import (
+    Base,
+    CandidateIssueModel,
+    ErrorPatternModel,
+    InputModel,
+    LearningEventModel,
+    PracticeSessionModel,
+    ReviewHistoryModel,
+    ReviewStateModel,
+    RowView,
+)
 
 
 class Store:
     def __init__(self, path: Path | str):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(self.path)
-        self.conn.row_factory = sqlite3.Row
-        self.conn.execute("PRAGMA foreign_keys = ON")
+        self.engine = create_engine(sqlite_url(self.path), future=True)
+        self.session_factory = sessionmaker(self.engine, expire_on_commit=False, future=True)
+        self.session = self.session_factory()
 
     def close(self) -> None:
-        self.conn.close()
+        self.session.close()
+        self.engine.dispose()
 
     def init(self) -> None:
-        with self.conn:
-            self.conn.executescript(SCHEMA)
-            self.conn.execute(
-                "INSERT OR REPLACE INTO schema_meta(key, value) VALUES (?, ?)",
-                ("schema_version", str(SCHEMA_VERSION)),
-            )
+        run_migrations(self.path)
 
     def add_input(self, record: Any) -> int | None:
-        with self.conn:
-            cursor = self.conn.execute(
-                """
-                INSERT OR IGNORE INTO inputs(
-                    source_type, source_id, source_path, created_at, session_id,
-                    text, context_tags, desensitized, analyzed, content_hash, metadata
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    record.source_type,
-                    record.source_id,
-                    record.source_path,
-                    record.created_at,
-                    record.session_id,
-                    record.text,
-                    json.dumps(record.context_tags, ensure_ascii=True),
-                    int(record.desensitized),
-                    int(record.analyzed),
-                    record.content_hash,
-                    json.dumps(record.metadata, ensure_ascii=True),
-                ),
-            )
-            if cursor.rowcount == 0:
-                self.merge_duplicate_source(record)
-                return None
-            return int(cursor.lastrowid)
+        row = InputModel(
+            source_type=record.source_type,
+            source_id=record.source_id,
+            source_path=record.source_path,
+            created_at=record.created_at,
+            session_id=record.session_id,
+            text=record.text,
+            context_tags=list(record.context_tags),
+            desensitized=bool(record.desensitized),
+            analyzed=bool(record.analyzed),
+            content_hash=record.content_hash,
+            extra=dict(record.metadata),
+        )
+        self.session.add(row)
+        try:
+            self.session.commit()
+        except IntegrityError:
+            self.session.rollback()
+            self.merge_duplicate_source(record)
+            return None
+        return int(row.id)
 
     def merge_duplicate_source(self, record: Any) -> None:
-        row = self.conn.execute(
-            "SELECT id, metadata FROM inputs WHERE content_hash = ?",
-            (record.content_hash,),
-        ).fetchone()
+        row = self.session.scalar(select(InputModel).where(InputModel.content_hash == record.content_hash))
         if not row:
             return
-        try:
-            metadata = json.loads(row["metadata"])
-        except json.JSONDecodeError:
-            metadata = {}
+        metadata = dict(row.extra or {})
         duplicate_sources = metadata.get("duplicate_sources")
         if not isinstance(duplicate_sources, list):
             duplicate_sources = []
@@ -77,294 +75,300 @@ class Store:
             duplicate_sources.append(summary)
         metadata["duplicate_sources"] = duplicate_sources
         metadata["source_count"] = 1 + len(duplicate_sources)
-        self.conn.execute(
-            "UPDATE inputs SET metadata = ? WHERE id = ?",
-            (json.dumps(metadata, ensure_ascii=True), row["id"]),
-        )
+        row.extra = metadata
+        self.session.commit()
 
-    def get_input(self, input_id: int) -> sqlite3.Row | None:
-        return self.conn.execute("SELECT * FROM inputs WHERE id = ?", (input_id,)).fetchone()
+    def get_input(self, input_id: int) -> InputModel | None:
+        return self.session.get(InputModel, input_id)
 
-    def pending_inputs(self, limit: int = 100) -> list[sqlite3.Row]:
+    def pending_inputs(self, limit: int = 100) -> list[InputModel]:
         return list(
-            self.conn.execute(
-                """
-                SELECT * FROM inputs
-                WHERE analyzed = 0
-                ORDER BY created_at ASC, id ASC
-                LIMIT ?
-                """,
-                (limit,),
+            self.session.scalars(
+                select(InputModel)
+                .where(InputModel.analyzed.is_(False))
+                .order_by(InputModel.created_at.asc(), InputModel.id.asc())
+                .limit(limit)
             )
         )
 
     def mark_input_analyzed(self, input_id: int) -> None:
-        with self.conn:
-            self.conn.execute("UPDATE inputs SET analyzed = 1 WHERE id = ?", (input_id,))
+        row = self.session.get(InputModel, input_id)
+        if row:
+            row.analyzed = True
+            self.session.commit()
 
     def add_candidates(self, issues: Iterable[CandidateIssue]) -> int:
         count = 0
-        with self.conn:
-            for issue in issues:
-                self.conn.execute(
-                    """
-                    INSERT INTO candidate_issues(
-                        input_id, rule_id, category, message, offset, length,
-                        replacements, confidence, raw_payload
-                    )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        issue.input_id,
-                        issue.rule_id,
-                        issue.category,
-                        issue.message,
-                        issue.offset,
-                        issue.length,
-                        json.dumps(issue.replacements, ensure_ascii=True),
-                        issue.confidence,
-                        json.dumps(issue.raw_payload, ensure_ascii=True),
-                    ),
+        for issue in issues:
+            self.session.add(
+                CandidateIssueModel(
+                    input_id=issue.input_id,
+                    rule_id=issue.rule_id,
+                    category=issue.category,
+                    message=issue.message,
+                    offset=issue.offset,
+                    length=issue.length,
+                    replacements=list(issue.replacements),
+                    confidence=issue.confidence,
+                    raw_payload=dict(issue.raw_payload),
                 )
-                count += 1
+            )
+            count += 1
+        self.session.commit()
         return count
 
-    def candidates_for_input(self, input_id: int) -> list[sqlite3.Row]:
+    def candidates_for_input(self, input_id: int) -> list[CandidateIssueModel]:
         return list(
-            self.conn.execute(
-                "SELECT * FROM candidate_issues WHERE input_id = ? ORDER BY confidence DESC, id ASC",
-                (input_id,),
+            self.session.scalars(
+                select(CandidateIssueModel)
+                .where(CandidateIssueModel.input_id == input_id)
+                .order_by(CandidateIssueModel.confidence.desc(), CandidateIssueModel.id.asc())
             )
         )
 
     def add_learning_event(self, event: LearningEvent) -> int:
         pattern_id = self.upsert_pattern(event)
-        with self.conn:
-            cursor = self.conn.execute(
-                """
-                INSERT INTO learning_events(
-                    input_id, pattern_id, original_text, natural_text, issue_type,
-                    explanation, reusable_rule, similar_expressions, practice_type,
-                    severity, review_priority, output_markdown, output_anki,
-                    source_summary, generated_by, ignored
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    event.input_id,
-                    pattern_id,
-                    event.original_text,
-                    event.natural_text,
-                    event.issue_type,
-                    event.explanation,
-                    event.reusable_rule,
-                    json.dumps(event.similar_expressions, ensure_ascii=True),
-                    event.practice_type,
-                    event.severity,
-                    event.review_priority,
-                    int(event.output_markdown),
-                    int(event.output_anki),
-                    event.source_summary,
-                    event.generated_by,
-                    int(event.ignored),
-                ),
-            )
-            event_id = int(cursor.lastrowid)
-            self.conn.execute(
-                "UPDATE error_patterns SET example_event_id = COALESCE(example_event_id, ?) WHERE id = ?",
-                (event_id, pattern_id),
-            )
-            self.ensure_review_state("pattern", pattern_id, event.review_priority)
-            return event_id
+        row = LearningEventModel(
+            input_id=event.input_id,
+            pattern_id=pattern_id,
+            original_text=event.original_text,
+            natural_text=event.natural_text,
+            issue_type=event.issue_type,
+            explanation=event.explanation,
+            reusable_rule=event.reusable_rule,
+            similar_expressions=list(event.similar_expressions),
+            practice_type=event.practice_type,
+            severity=event.severity,
+            review_priority=event.review_priority,
+            output_markdown=event.output_markdown,
+            output_anki=event.output_anki,
+            source_summary=event.source_summary,
+            generated_by=event.generated_by,
+            ignored=event.ignored,
+        )
+        self.session.add(row)
+        self.session.commit()
+        pattern = self.session.get(ErrorPatternModel, pattern_id)
+        if pattern and pattern.example_event_id is None:
+            pattern.example_event_id = int(row.id)
+            self.session.commit()
+        self.ensure_review_state("pattern", pattern_id, event.review_priority)
+        return int(row.id)
 
     def upsert_pattern(self, event: LearningEvent) -> int:
         signature = pattern_signature(event.issue_type, event.reusable_rule)
-        title = event.reusable_rule[:96]
         now = utc_now()
-        with self.conn:
-            existing = self.conn.execute(
-                "SELECT id, trigger_count, priority FROM error_patterns WHERE signature = ?",
-                (signature,),
-            ).fetchone()
-            if existing:
-                trigger_count = int(existing["trigger_count"]) + 1
-                priority = max(float(existing["priority"]), event.review_priority) + 0.1
-                self.conn.execute(
-                    """
-                    UPDATE error_patterns
-                    SET trigger_count = ?, priority = ?, severity = MAX(severity, ?),
-                        last_triggered_at = ?, updated_at = ?
-                    WHERE id = ?
-                    """,
-                    (trigger_count, priority, event.severity, now, now, existing["id"]),
-                )
-                return int(existing["id"])
+        row = self.session.scalar(select(ErrorPatternModel).where(ErrorPatternModel.signature == signature))
+        if row:
+            row.trigger_count += 1
+            row.priority = max(float(row.priority), event.review_priority) + 0.1
+            row.severity = max(int(row.severity), event.severity)
+            row.last_triggered_at = now
+            row.updated_at = now
+            self.session.commit()
+            return int(row.id)
 
-            cursor = self.conn.execute(
-                """
-                INSERT INTO error_patterns(
-                    signature, title, issue_type, reusable_rule, severity, priority,
-                    trigger_count, last_triggered_at, created_at, updated_at
-                )
-                VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
-                """,
-                (
-                    signature,
-                    title,
-                    event.issue_type,
-                    event.reusable_rule,
-                    event.severity,
-                    event.review_priority,
-                    now,
-                    now,
-                    now,
-                ),
-            )
-            return int(cursor.lastrowid)
+        row = ErrorPatternModel(
+            signature=signature,
+            title=event.reusable_rule[:96],
+            issue_type=event.issue_type,
+            reusable_rule=event.reusable_rule,
+            severity=event.severity,
+            priority=event.review_priority,
+            trigger_count=1,
+            last_triggered_at=now,
+            created_at=now,
+            updated_at=now,
+        )
+        self.session.add(row)
+        self.session.commit()
+        return int(row.id)
 
     def ensure_review_state(self, object_type: str, object_id: int, priority: float = 1.0) -> None:
-        now = utc_now()
-        with self.conn:
-            self.conn.execute(
-                """
-                INSERT OR IGNORE INTO review_states(
-                    object_type, object_id, stability, difficulty, due_at, lapse_count
-                )
-                VALUES (?, ?, ?, ?, ?, 0)
-                """,
-                (object_type, object_id, max(1.0, priority), 5.0, now),
-            )
-
-    def due_patterns(self, limit: int = 20) -> list[sqlite3.Row]:
-        now = utc_now()
-        return list(
-            self.conn.execute(
-                """
-                SELECT p.*, rs.stability, rs.difficulty, rs.due_at, rs.lapse_count
-                FROM error_patterns p
-                JOIN review_states rs ON rs.object_type = 'pattern' AND rs.object_id = p.id
-                WHERE rs.due_at <= ?
-                  AND (p.cooldown_until IS NULL OR p.cooldown_until <= ?)
-                ORDER BY p.priority DESC, p.trigger_count DESC, rs.lapse_count DESC
-                LIMIT ?
-                """,
-                (now, now, limit),
+        existing = self.session.scalar(
+            select(ReviewStateModel).where(
+                ReviewStateModel.object_type == object_type,
+                ReviewStateModel.object_id == object_id,
             )
         )
+        if existing:
+            return
+        self.session.add(
+            ReviewStateModel(
+                object_type=object_type,
+                object_id=object_id,
+                stability=max(1.0, priority),
+                difficulty=5.0,
+                due_at=utc_now(),
+                lapse_count=0,
+            )
+        )
+        self.session.commit()
 
-    def pattern_with_review_state(self, pattern_id: int) -> sqlite3.Row | None:
-        return self.conn.execute(
-            """
-            SELECT p.*, rs.stability, rs.difficulty, rs.due_at, rs.lapse_count
-            FROM error_patterns p
-            JOIN review_states rs ON rs.object_type = 'pattern' AND rs.object_id = p.id
-            WHERE p.id = ?
-            """,
-            (pattern_id,),
-        ).fetchone()
+    def due_patterns(self, limit: int = 20) -> list[RowView]:
+        now = utc_now()
+        statement = (
+            select(ErrorPatternModel, ReviewStateModel)
+            .join(
+                ReviewStateModel,
+                (ReviewStateModel.object_type == "pattern") & (ReviewStateModel.object_id == ErrorPatternModel.id),
+            )
+            .where(
+                ReviewStateModel.due_at <= now,
+                (ErrorPatternModel.cooldown_until.is_(None)) | (ErrorPatternModel.cooldown_until <= now),
+            )
+            .order_by(
+                ErrorPatternModel.priority.desc(),
+                ErrorPatternModel.trigger_count.desc(),
+                ReviewStateModel.lapse_count.desc(),
+            )
+            .limit(limit)
+        )
+        return [pattern_review_view(pattern, state) for pattern, state in self.session.execute(statement).all()]
 
-    def top_patterns_for_review(self, day_prefix: str | None = None, limit: int = 3) -> list[sqlite3.Row]:
-        date_filter = ""
-        params: list[Any] = [utc_now()]
+    def pattern_with_review_state(self, pattern_id: int) -> RowView | None:
+        statement = (
+            select(ErrorPatternModel, ReviewStateModel)
+            .join(
+                ReviewStateModel,
+                (ReviewStateModel.object_type == "pattern") & (ReviewStateModel.object_id == ErrorPatternModel.id),
+            )
+            .where(ErrorPatternModel.id == pattern_id)
+        )
+        row = self.session.execute(statement).first()
+        if not row:
+            return None
+        pattern, state = row
+        return pattern_review_view(pattern, state)
+
+    def top_patterns_for_review(self, day_prefix: str | None = None, limit: int = 3) -> list[RowView]:
+        now = utc_now()
+        statement = (
+            select(
+                ErrorPatternModel,
+                func.count(LearningEventModel.id).label("event_count"),
+                func.group_concat(LearningEventModel.id).label("event_ids"),
+            )
+            .join(LearningEventModel, LearningEventModel.pattern_id == ErrorPatternModel.id)
+            .where(
+                LearningEventModel.ignored.is_(False),
+                (ErrorPatternModel.cooldown_until.is_(None)) | (ErrorPatternModel.cooldown_until <= now),
+            )
+            .group_by(ErrorPatternModel.id)
+            .order_by(
+                ErrorPatternModel.priority.desc(),
+                ErrorPatternModel.trigger_count.desc(),
+                ErrorPatternModel.last_triggered_at.desc(),
+            )
+            .limit(limit)
+        )
         if day_prefix:
-            date_filter = "AND substr(e.created_at, 1, 10) = ?"
-            params.append(day_prefix)
-        params.append(limit)
-        return list(
-            self.conn.execute(
-                f"""
-                SELECT
-                    p.*,
-                    COUNT(e.id) AS event_count,
-                    GROUP_CONCAT(e.id) AS event_ids
-                FROM error_patterns p
-                JOIN learning_events e ON e.pattern_id = p.id
-                WHERE e.ignored = 0
-                  AND (p.cooldown_until IS NULL OR p.cooldown_until <= ?)
-                  {date_filter}
-                GROUP BY p.id
-                ORDER BY p.priority DESC, p.trigger_count DESC, p.last_triggered_at DESC
-                LIMIT ?
-                """,
-                params,
-            )
-        )
+            statement = statement.where(LearningEventModel.created_at.startswith(day_prefix))
+        return [
+            pattern_view(pattern, event_count=int(event_count or 0), event_ids=event_ids)
+            for pattern, event_count, event_ids in self.session.execute(statement).all()
+        ]
 
-    def events_for_pattern(self, pattern_id: int, limit: int = 3) -> list[sqlite3.Row]:
-        return list(
-            self.conn.execute(
-                """
-                SELECT e.*, i.source_type, i.source_id, i.source_path, i.session_id
-                FROM learning_events e
-                JOIN inputs i ON i.id = e.input_id
-                WHERE e.pattern_id = ? AND e.ignored = 0
-                ORDER BY e.created_at DESC
-                LIMIT ?
-                """,
-                (pattern_id, limit),
-            )
+    def events_for_pattern(self, pattern_id: int, limit: int = 3) -> list[RowView]:
+        statement = (
+            select(LearningEventModel, InputModel)
+            .join(InputModel, InputModel.id == LearningEventModel.input_id)
+            .where(LearningEventModel.pattern_id == pattern_id, LearningEventModel.ignored.is_(False))
+            .order_by(LearningEventModel.created_at.desc())
+            .limit(limit)
         )
+        return [event_input_view(event, input_row) for event, input_row in self.session.execute(statement).all()]
 
-    def all_patterns(self, limit: int = 100) -> list[sqlite3.Row]:
+    def all_patterns(self, limit: int = 100) -> list[ErrorPatternModel]:
         return list(
-            self.conn.execute(
-                """
-                SELECT * FROM error_patterns
-                ORDER BY priority DESC, trigger_count DESC, last_triggered_at DESC
-                LIMIT ?
-                """,
-                (limit,),
+            self.session.scalars(
+                select(ErrorPatternModel)
+                .order_by(
+                    ErrorPatternModel.priority.desc(),
+                    ErrorPatternModel.trigger_count.desc(),
+                    ErrorPatternModel.last_triggered_at.desc(),
+                )
+                .limit(limit)
             )
         )
 
     def set_pattern_cooldown(self, pattern_id: int, cooldown_until: str) -> None:
-        with self.conn:
-            self.conn.execute(
-                "UPDATE error_patterns SET cooldown_until = ?, updated_at = ? WHERE id = ?",
-                (cooldown_until, utc_now(), pattern_id),
-            )
+        row = self.session.get(ErrorPatternModel, pattern_id)
+        if row:
+            row.cooldown_until = cooldown_until
+            row.updated_at = utc_now()
+            self.session.commit()
 
     def record_review(self, object_type: str, object_id: int, result: str, next_due: str, stability: float, difficulty: float) -> None:
         now = utc_now()
-        lapse_delta = 1 if result == "again" else 0
-        with self.conn:
-            self.conn.execute(
-                """
-                UPDATE review_states
-                SET due_at = ?, stability = ?, difficulty = ?, last_reviewed_at = ?,
-                    last_result = ?, lapse_count = lapse_count + ?
-                WHERE object_type = ? AND object_id = ?
-                """,
-                (next_due, stability, difficulty, now, result, lapse_delta, object_type, object_id),
+        row = self.session.scalar(
+            select(ReviewStateModel).where(
+                ReviewStateModel.object_type == object_type,
+                ReviewStateModel.object_id == object_id,
             )
-            self.conn.execute(
-                """
-                INSERT INTO review_history(object_type, object_id, result, reviewed_at, next_due)
-                VALUES (?, ?, ?, ?, ?)
-                """,
-                (object_type, object_id, result, now, next_due),
+        )
+        if row:
+            row.due_at = next_due
+            row.stability = stability
+            row.difficulty = difficulty
+            row.last_reviewed_at = now
+            row.last_result = result
+            row.lapse_count += 1 if result == "again" else 0
+        self.session.add(
+            ReviewHistoryModel(
+                object_type=object_type,
+                object_id=object_id,
+                result=result,
+                reviewed_at=now,
+                next_due=next_due,
             )
+        )
+        self.session.commit()
 
     def add_practice_session(self, pattern_id: int, prompt: str, rounds: int, result: str | None = None) -> int:
-        with self.conn:
-            cursor = self.conn.execute(
-                """
-                INSERT INTO practice_sessions(pattern_id, prompt, rounds, result)
-                VALUES (?, ?, ?, ?)
-                """,
-                (pattern_id, prompt, rounds, result),
-            )
-            return int(cursor.lastrowid)
+        row = PracticeSessionModel(pattern_id=pattern_id, prompt=prompt, rounds=rounds, result=result)
+        self.session.add(row)
+        self.session.commit()
+        return int(row.id)
 
     def stats(self) -> dict[str, int]:
-        keys = {
-            "inputs": "SELECT COUNT(*) FROM inputs",
-            "pending_inputs": "SELECT COUNT(*) FROM inputs WHERE analyzed = 0",
-            "candidate_issues": "SELECT COUNT(*) FROM candidate_issues",
-            "learning_events": "SELECT COUNT(*) FROM learning_events",
-            "error_patterns": "SELECT COUNT(*) FROM error_patterns",
+        return {
+            "inputs": count_rows(self.session, InputModel),
+            "pending_inputs": int(
+                self.session.scalar(select(func.count()).select_from(InputModel).where(InputModel.analyzed.is_(False))) or 0
+            ),
+            "candidate_issues": count_rows(self.session, CandidateIssueModel),
+            "learning_events": count_rows(self.session, LearningEventModel),
+            "error_patterns": count_rows(self.session, ErrorPatternModel),
         }
-        return {name: int(self.conn.execute(sql).fetchone()[0]) for name, sql in keys.items()}
+
+
+def sqlite_url(path: Path) -> str:
+    return f"sqlite:///{path.expanduser().resolve()}"
+
+
+def run_migrations(path: Path) -> None:
+    config = alembic_config(path)
+    command.upgrade(config, "head")
+
+
+def alembic_config(path: Path) -> Config:
+    package_dir = Path(__file__).resolve().parent
+    config = Config()
+    config.set_main_option("script_location", str(package_dir / "migrations"))
+    config.set_main_option("sqlalchemy.url", sqlite_url(path))
+    return config
+
+
+@event.listens_for(Engine, "connect")
+def enable_sqlite_foreign_keys(dbapi_connection: Any, connection_record: Any) -> None:
+    cursor = dbapi_connection.cursor()
+    cursor.execute("PRAGMA foreign_keys=ON")
+    cursor.close()
+
+
+def count_rows(session: Session, model: type[Base]) -> int:
+    return int(session.scalar(select(func.count()).select_from(model)) or 0)
 
 
 def pattern_signature(issue_type: str, reusable_rule: str) -> str:
@@ -372,114 +376,40 @@ def pattern_signature(issue_type: str, reusable_rule: str) -> str:
     return f"{issue_type.lower().strip()}::{normalized}"
 
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS schema_meta (
-    key TEXT PRIMARY KEY,
-    value TEXT NOT NULL
-);
+def model_view(model: Any) -> RowView:
+    return RowView({column.name: getattr(model, column.key) for column in model.__table__.columns})
 
-CREATE TABLE IF NOT EXISTS inputs (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    source_type TEXT NOT NULL,
-    source_id TEXT NOT NULL,
-    source_path TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    session_id TEXT NOT NULL,
-    text TEXT NOT NULL,
-    context_tags TEXT NOT NULL DEFAULT '[]',
-    desensitized INTEGER NOT NULL DEFAULT 0,
-    analyzed INTEGER NOT NULL DEFAULT 0,
-    content_hash TEXT NOT NULL UNIQUE,
-    metadata TEXT NOT NULL DEFAULT '{}',
-    inserted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
 
-CREATE TABLE IF NOT EXISTS candidate_issues (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    input_id INTEGER NOT NULL REFERENCES inputs(id) ON DELETE CASCADE,
-    rule_id TEXT NOT NULL,
-    category TEXT NOT NULL,
-    message TEXT NOT NULL,
-    offset INTEGER NOT NULL,
-    length INTEGER NOT NULL,
-    replacements TEXT NOT NULL DEFAULT '[]',
-    confidence REAL NOT NULL DEFAULT 0.5,
-    raw_payload TEXT NOT NULL DEFAULT '{}',
-    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
+def pattern_view(pattern: ErrorPatternModel, **extra: Any) -> RowView:
+    view = model_view(pattern)
+    view.update(extra)
+    return view
 
-CREATE TABLE IF NOT EXISTS error_patterns (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    signature TEXT NOT NULL UNIQUE,
-    title TEXT NOT NULL,
-    issue_type TEXT NOT NULL,
-    reusable_rule TEXT NOT NULL,
-    severity INTEGER NOT NULL,
-    priority REAL NOT NULL,
-    trigger_count INTEGER NOT NULL DEFAULT 1,
-    example_event_id INTEGER,
-    last_triggered_at TEXT NOT NULL,
-    cooldown_until TEXT,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-);
 
-CREATE TABLE IF NOT EXISTS learning_events (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    input_id INTEGER NOT NULL REFERENCES inputs(id) ON DELETE CASCADE,
-    pattern_id INTEGER REFERENCES error_patterns(id) ON DELETE SET NULL,
-    original_text TEXT NOT NULL,
-    natural_text TEXT NOT NULL,
-    issue_type TEXT NOT NULL,
-    explanation TEXT NOT NULL,
-    reusable_rule TEXT NOT NULL,
-    similar_expressions TEXT NOT NULL DEFAULT '[]',
-    practice_type TEXT NOT NULL,
-    severity INTEGER NOT NULL,
-    review_priority REAL NOT NULL,
-    output_markdown INTEGER NOT NULL DEFAULT 1,
-    output_anki INTEGER NOT NULL DEFAULT 0,
-    user_confirmed INTEGER NOT NULL DEFAULT 0,
-    reviewed_in_daily INTEGER NOT NULL DEFAULT 0,
-    ignored INTEGER NOT NULL DEFAULT 0,
-    source_summary TEXT NOT NULL,
-    generated_by TEXT NOT NULL,
-    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
+def pattern_review_view(pattern: ErrorPatternModel, state: ReviewStateModel) -> RowView:
+    view = pattern_view(pattern)
+    view.update(
+        {
+            "stability": state.stability,
+            "difficulty": state.difficulty,
+            "due_at": state.due_at,
+            "lapse_count": state.lapse_count,
+        }
+    )
+    return view
 
-CREATE TABLE IF NOT EXISTS review_states (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    object_type TEXT NOT NULL,
-    object_id INTEGER NOT NULL,
-    stability REAL NOT NULL DEFAULT 1.0,
-    difficulty REAL NOT NULL DEFAULT 5.0,
-    due_at TEXT NOT NULL,
-    last_reviewed_at TEXT,
-    last_result TEXT,
-    lapse_count INTEGER NOT NULL DEFAULT 0,
-    UNIQUE(object_type, object_id)
-);
 
-CREATE TABLE IF NOT EXISTS review_history (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    object_type TEXT NOT NULL,
-    object_id INTEGER NOT NULL,
-    result TEXT NOT NULL,
-    reviewed_at TEXT NOT NULL,
-    next_due TEXT NOT NULL
-);
+def event_input_view(event: LearningEventModel, input_row: InputModel) -> RowView:
+    view = model_view(event)
+    view.update(
+        {
+            "source_type": input_row.source_type,
+            "source_id": input_row.source_id,
+            "source_path": input_row.source_path,
+            "session_id": input_row.session_id,
+        }
+    )
+    return view
 
-CREATE TABLE IF NOT EXISTS practice_sessions (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    pattern_id INTEGER NOT NULL REFERENCES error_patterns(id) ON DELETE CASCADE,
-    prompt TEXT NOT NULL,
-    rounds INTEGER NOT NULL,
-    result TEXT,
-    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
 
-CREATE INDEX IF NOT EXISTS idx_inputs_analyzed ON inputs(analyzed, created_at);
-CREATE INDEX IF NOT EXISTS idx_events_pattern ON learning_events(pattern_id, created_at);
-CREATE INDEX IF NOT EXISTS idx_patterns_priority ON error_patterns(priority DESC, trigger_count DESC);
-CREATE INDEX IF NOT EXISTS idx_review_due ON review_states(object_type, due_at);
-"""
+__all__ = ["SQLAlchemyError", "Store", "pattern_signature"]

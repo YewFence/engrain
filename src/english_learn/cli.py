@@ -7,7 +7,7 @@ from pathlib import Path
 
 from .analyze import analyze_input
 from .config import AppConfig
-from .db import Store
+from .db import SQLAlchemyError, Store
 from .exporters import export_daily_review, export_handbook
 from .loaders import LoaderError, get_loader
 from .mcp_contract import contract_json
@@ -29,15 +29,9 @@ def main(argv: list[str] | None = None) -> int:
     except LoaderError as exc:
         print(f"Loader error {exc}", file=sys.stderr)
         return 2
-    except sqlite_error() as exc:
+    except SQLAlchemyError as exc:
         print(f"Database error {exc}", file=sys.stderr)
         return 3
-
-
-def sqlite_error():
-    import sqlite3
-
-    return sqlite3.Error
 
 
 def build_parser() -> argparse.ArgumentParser:
