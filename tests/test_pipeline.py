@@ -12,10 +12,12 @@ from english_learn.exporters import export_handbook
 from english_learn.llm import OpenAIAnalyzerConfig, OpenAIChatAnalyzer
 from english_learn.loaders import get_loader
 from english_learn.mcp_contract import contract
+from english_learn.orm import LearningEventModel
 from english_learn.precheck import Prechecker
 from english_learn.practice import generate_practice
 from english_learn.review import generate_daily_review
 from english_learn.sanitize import GENERATED_MARKER, prepare_input
+from english_learn.weekly import generate_weekly_review, week_window, weekly_stats
 
 
 class PipelineTest(unittest.TestCase):
@@ -404,6 +406,111 @@ class PipelineTest(unittest.TestCase):
             self.assertIn("response", tool)
             self.assertIn("errors", tool)
             self.assertIn("privacy", tool)
+
+    def test_weekly_stats_aggregate_previous_week_and_review_results(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp) / "db.sqlite3")
+            store.init()
+            try:
+                window = week_window()
+                current_stamp = f"{window.start.isoformat()} 12:00:00"
+                previous_stamp = f"{window.previous_start.isoformat()} 12:00:00"
+                samples = [
+                    "i has a problem in my local.",
+                    "i has a failing test in my local.",
+                    "i has a build error in my local.",
+                ]
+                for index, sample in enumerate(samples):
+                    raw = get_loader("codex").load(make_jsonl(tmp, sample, f"session-{index}.jsonl"))[0]
+                    prepared = prepare_input(raw)
+                    self.assertIsNotNone(prepared)
+                    input_id = store.add_input(prepared)
+                    self.assertIsNotNone(input_id)
+                    row = store.get_input(input_id)
+                    self.assertIsNotNone(row)
+                    issues = Prechecker().check(row["text"], input_id)
+                    store.add_candidates(issues)
+                    events = analyze_input(row, store.candidates_for_input(input_id))
+                    for event in events:
+                        store.add_learning_event(event)
+                    store.mark_input_analyzed(input_id)
+
+                patterns = store.all_patterns(limit=10)
+                pattern = patterns[0]
+                for current_pattern in patterns:
+                    pattern_events = store.events_for_pattern(int(current_pattern["id"]), limit=10)
+                    self.assertEqual(len(pattern_events), 3)
+                    for event in pattern_events[:2]:
+                        event_row = store.session.get(LearningEventModel, int(event["id"]))
+                        self.assertIsNotNone(event_row)
+                        event_row.created_at = previous_stamp
+                    current_event = store.session.get(LearningEventModel, int(pattern_events[2]["id"]))
+                    self.assertIsNotNone(current_event)
+                    current_event.created_at = current_stamp
+                store.session.commit()
+                store.record_review("pattern", int(pattern["id"]), "again", current_stamp, 1.0, 5.0)
+
+                stats = weekly_stats(store, limit=5)
+                self.assertEqual(stats["totals"]["pattern_count"], len(patterns))
+                target_focus = next(item for item in stats["focus_patterns"] if item["id"] == int(pattern["id"]))
+                self.assertEqual(target_focus["event_count"], 1)
+                self.assertEqual(target_focus["previous_event_count"], 2)
+                target_improved = next(item for item in stats["improved_patterns"] if item["id"] == int(pattern["id"]))
+                self.assertEqual(target_improved["previous_event_count"], 2)
+                self.assertEqual(target_improved["event_count"], 1)
+                self.assertEqual(stats["review_struggles"][0]["again"], 1)
+            finally:
+                store.close()
+
+    def test_weekly_review_uses_openai_renderer(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp) / "db.sqlite3")
+            store.init()
+            try:
+                raw = get_loader("codex").load(make_jsonl(tmp, "i has a problem in my local."))[0]
+                prepared = prepare_input(raw)
+                self.assertIsNotNone(prepared)
+                input_id = store.add_input(prepared)
+                self.assertIsNotNone(input_id)
+                row = store.get_input(input_id)
+                self.assertIsNotNone(row)
+                issues = Prechecker().check(row["text"], input_id)
+                store.add_candidates(issues)
+                events = analyze_input(row, store.candidates_for_input(input_id))
+                for event in events:
+                    store.add_learning_event(event)
+                store.mark_input_analyzed(input_id)
+
+                from english_learn import weekly
+
+                original_post = weekly.post_openai_chat_completions
+                weekly.post_openai_chat_completions = lambda config, payload: {
+                    "choices": [
+                        {
+                            "message": {
+                                "content": json.dumps(
+                                    {
+                                        "markdown": "# Weekly Review\n\n## Focus Patterns\n\n- Example\n",
+                                    }
+                                )
+                            }
+                        }
+                    ]
+                }
+                try:
+                    markdown = generate_weekly_review(
+                        store,
+                        limit=3,
+                        openai_config=OpenAIAnalyzerConfig(api_key="test", model="gpt-test"),
+                    )
+                finally:
+                    weekly.post_openai_chat_completions = original_post
+
+                self.assertIn(GENERATED_MARKER, markdown)
+                self.assertIn("Weekly Review", markdown)
+                self.assertIn("Focus Patterns", markdown)
+            finally:
+                store.close()
 
 
 def make_jsonl(tmp: str, content: str, name: str = "session.jsonl") -> Path:

@@ -4,8 +4,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from .db import Store
+from .llm import OpenAIAnalyzerConfig
 from .review import generate_daily_review, practice_suggestion
 from .sanitize import GENERATED_MARKER
+from .weekly import generate_weekly_review, week_window
 
 
 def export_daily_review(store: Store, export_dir: Path, day: str | None = None, limit: int = 3) -> Path:
@@ -13,6 +15,21 @@ def export_daily_review(store: Store, export_dir: Path, day: str | None = None, 
     day = day or datetime.now(UTC).date().isoformat()
     content = generate_daily_review(store, day=day, limit=limit)
     path = export_dir / f"daily-review-{day}.md"
+    path.write_text(content, encoding="utf-8")
+    return path
+
+
+def export_weekly_review(
+    store: Store,
+    export_dir: Path,
+    week: str | None = None,
+    limit: int = 5,
+    openai_config: OpenAIAnalyzerConfig | None = None,
+) -> Path:
+    export_dir.mkdir(parents=True, exist_ok=True)
+    window = week_window(week)
+    content = generate_weekly_review(store, week=window.start.isoformat(), limit=limit, openai_config=openai_config)
+    path = export_dir / f"weekly-review-{window.start.isoformat()}.md"
     path.write_text(content, encoding="utf-8")
     return path
 

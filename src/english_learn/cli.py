@@ -8,7 +8,7 @@ from pathlib import Path
 from .analyze import analyze_input
 from .config import AppConfig
 from .db import SQLAlchemyError, Store
-from .exporters import export_daily_review, export_handbook
+from .exporters import export_daily_review, export_handbook, export_weekly_review
 from .llm import LLMAnalyzerError, OpenAIAnalyzerConfig, OpenAIChatAnalyzer
 from .loaders import LoaderError, get_loader
 from .mcp_contract import contract_json
@@ -18,6 +18,7 @@ from .precheck import PrecheckConfig, Prechecker
 from .review import generate_daily_review
 from .sanitize import content_hash, prepare_input
 from .scheduler import schedule_review
+from .weekly import generate_weekly_review, weekly_stats_json
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -74,6 +75,17 @@ def build_parser() -> argparse.ArgumentParser:
     review_parser.add_argument("--limit", type=int, default=3)
     review_parser.set_defaults(func=cmd_review)
 
+    weekly_stats_parser = subparsers.add_parser("weekly-stats", help="Print weekly aggregate stats")
+    weekly_stats_parser.add_argument("--week", default=None, help="Any date in the target ISO week")
+    weekly_stats_parser.add_argument("--limit", type=int, default=10)
+    weekly_stats_parser.set_defaults(func=cmd_weekly_stats)
+
+    weekly_review_parser = subparsers.add_parser("weekly-review", help="Print weekly review")
+    weekly_review_parser.add_argument("--week", default=None, help="Any date in the target ISO week")
+    weekly_review_parser.add_argument("--limit", type=int, default=5)
+    weekly_review_parser.add_argument("--renderer", choices=["auto", "local", "openai"], default="auto")
+    weekly_review_parser.set_defaults(func=cmd_weekly_review)
+
     practice_parser = subparsers.add_parser("practice", help="Generate short practice")
     practice_parser.add_argument("--rounds", type=int, default=4)
     practice_parser.add_argument("--result", choices=["again", "hard", "good", "easy"], default=None)
@@ -88,6 +100,12 @@ def build_parser() -> argparse.ArgumentParser:
     export_daily_parser.add_argument("--date", default=None)
     export_daily_parser.add_argument("--limit", type=int, default=3)
     export_daily_parser.set_defaults(func=cmd_export_daily)
+
+    export_weekly_parser = subparsers.add_parser("export-weekly", help="Export weekly review Markdown")
+    export_weekly_parser.add_argument("--week", default=None, help="Any date in the target ISO week")
+    export_weekly_parser.add_argument("--limit", type=int, default=5)
+    export_weekly_parser.add_argument("--renderer", choices=["auto", "local", "openai"], default="auto")
+    export_weekly_parser.set_defaults(func=cmd_export_weekly)
 
     export_handbook_parser = subparsers.add_parser("export-handbook", help="Export personal expression handbook")
     export_handbook_parser.add_argument("--limit", type=int, default=100)
@@ -196,6 +214,51 @@ def cmd_review(args: argparse.Namespace, config: AppConfig) -> int:
         store.close()
 
 
+def cmd_weekly_stats(args: argparse.Namespace, config: AppConfig) -> int:
+    store = open_store(config)
+    try:
+        print(weekly_stats_json(store, week=args.week, limit=args.limit))
+        return 0
+    finally:
+        store.close()
+
+
+def cmd_weekly_review(args: argparse.Namespace, config: AppConfig) -> int:
+    store = open_store(config)
+    try:
+        print(
+            generate_weekly_review(
+                store,
+                week=args.week,
+                limit=args.limit,
+                openai_config=weekly_openai_config(args.renderer, config),
+            )
+        )
+        return 0
+    finally:
+        store.close()
+
+
+def weekly_openai_config(renderer: str, config: AppConfig) -> OpenAIAnalyzerConfig | None:
+    if renderer == "local":
+        return None
+    should_use_openai = renderer == "openai" or (
+        renderer == "auto" and config.analyzer == "openai" and config.openai_api_key and config.openai_model
+    )
+    if not should_use_openai:
+        return None
+    if not config.openai_api_key:
+        raise ValueError("OPENAI_API_KEY is required when using the OpenAI weekly review renderer")
+    if not config.openai_model:
+        raise ValueError("OPENAI_MODEL or --openai-model is required when using the OpenAI weekly review renderer")
+    return OpenAIAnalyzerConfig(
+        api_key=config.openai_api_key,
+        model=config.openai_model,
+        base_url=config.openai_base_url,
+        timeout_seconds=config.openai_timeout_seconds,
+    )
+
+
 def cmd_practice(args: argparse.Namespace, config: AppConfig) -> int:
     store = open_store(config)
     try:
@@ -232,6 +295,22 @@ def cmd_export_daily(args: argparse.Namespace, config: AppConfig) -> int:
     store = open_store(config)
     try:
         path = export_daily_review(store, config.export_dir, day=args.date, limit=args.limit)
+        print(f"Exported {path}")
+        return 0
+    finally:
+        store.close()
+
+
+def cmd_export_weekly(args: argparse.Namespace, config: AppConfig) -> int:
+    store = open_store(config)
+    try:
+        path = export_weekly_review(
+            store,
+            config.export_dir,
+            week=args.week,
+            limit=args.limit,
+            openai_config=weekly_openai_config(args.renderer, config),
+        )
         print(f"Exported {path}")
         return 0
     finally:

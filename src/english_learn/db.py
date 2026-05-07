@@ -279,6 +279,21 @@ class Store:
         )
         return [event_input_view(event, input_row) for event, input_row in self.session.execute(statement).all()]
 
+    def events_for_pattern_between(self, pattern_id: int, start_date: str, end_date: str, limit: int = 3) -> list[RowView]:
+        statement = (
+            select(LearningEventModel, InputModel)
+            .join(InputModel, InputModel.id == LearningEventModel.input_id)
+            .where(
+                LearningEventModel.pattern_id == pattern_id,
+                LearningEventModel.ignored.is_(False),
+                LearningEventModel.created_at >= start_date,
+                LearningEventModel.created_at < end_date,
+            )
+            .order_by(LearningEventModel.created_at.desc())
+            .limit(limit)
+        )
+        return [event_input_view(event, input_row) for event, input_row in self.session.execute(statement).all()]
+
     def mark_pattern_events_reviewed(self, pattern_id: int) -> None:
         rows = list(
             self.session.scalars(
@@ -305,6 +320,71 @@ class Store:
                 .limit(limit)
             )
         )
+
+    def patterns_by_ids(self, pattern_ids: list[int]) -> dict[int, RowView]:
+        if not pattern_ids:
+            return {}
+        rows = list(
+            self.session.scalars(
+                select(ErrorPatternModel).where(ErrorPatternModel.id.in_(pattern_ids))
+            )
+        )
+        return {int(row.id): model_view(row) for row in rows}
+
+    def pattern_stats_between(self, start_date: str, end_date: str, limit: int = 100) -> list[RowView]:
+        statement = (
+            select(
+                ErrorPatternModel,
+                func.count(LearningEventModel.id).label("event_count"),
+                func.min(LearningEventModel.created_at).label("first_event_at"),
+                func.max(LearningEventModel.created_at).label("last_event_at"),
+            )
+            .join(LearningEventModel, LearningEventModel.pattern_id == ErrorPatternModel.id)
+            .where(
+                LearningEventModel.ignored.is_(False),
+                LearningEventModel.created_at >= start_date,
+                LearningEventModel.created_at < end_date,
+            )
+            .group_by(ErrorPatternModel.id)
+            .order_by(
+                func.count(LearningEventModel.id).desc(),
+                ErrorPatternModel.priority.desc(),
+                ErrorPatternModel.trigger_count.desc(),
+            )
+            .limit(limit)
+        )
+        return [
+            pattern_view(
+                pattern,
+                event_count=int(event_count or 0),
+                first_event_at=first_event_at,
+                last_event_at=last_event_at,
+            )
+            for pattern, event_count, first_event_at, last_event_at in self.session.execute(statement).all()
+        ]
+
+    def review_counts_between(self, start_date: str, end_date: str) -> dict[int, dict[str, int]]:
+        statement = (
+            select(
+                ReviewHistoryModel.object_id,
+                ReviewHistoryModel.result,
+                func.count(ReviewHistoryModel.id).label("result_count"),
+            )
+            .where(
+                ReviewHistoryModel.object_type == "pattern",
+                ReviewHistoryModel.reviewed_at >= start_date,
+                ReviewHistoryModel.reviewed_at < end_date,
+            )
+            .group_by(ReviewHistoryModel.object_id, ReviewHistoryModel.result)
+        )
+        counts: dict[int, dict[str, int]] = {}
+        for object_id, result, result_count in self.session.execute(statement).all():
+            pattern_counts = counts.setdefault(
+                int(object_id),
+                {"again": 0, "hard": 0, "good": 0, "easy": 0},
+            )
+            pattern_counts[str(result)] = int(result_count or 0)
+        return counts
 
     def set_pattern_cooldown(self, pattern_id: int, cooldown_until: str) -> None:
         row = self.session.get(ErrorPatternModel, pattern_id)
