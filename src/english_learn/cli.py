@@ -9,6 +9,7 @@ from .analyze import analyze_input
 from .config import AppConfig
 from .db import SQLAlchemyError, Store
 from .exporters import export_daily_review, export_handbook
+from .llm import LLMAnalyzerError, OpenAIAnalyzerConfig, OpenAIChatAnalyzer
 from .loaders import LoaderError, get_loader
 from .mcp_contract import contract_json
 from .models import InputRecord, utc_now
@@ -22,7 +23,15 @@ from .scheduler import schedule_review
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    config = AppConfig.from_args(args.db, args.export_dir, args.language_tool_url)
+    config = AppConfig.from_args(
+        args.db,
+        args.export_dir,
+        args.language_tool_url,
+        args.analyzer,
+        args.openai_base_url,
+        args.openai_model,
+        args.openai_timeout,
+    )
 
     try:
         return args.func(args, config)
@@ -32,6 +41,9 @@ def main(argv: list[str] | None = None) -> int:
     except SQLAlchemyError as exc:
         print(f"Database error {exc}", file=sys.stderr)
         return 3
+    except (LLMAnalyzerError, ValueError) as exc:
+        print(f"Analyzer error {exc}", file=sys.stderr)
+        return 4
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -39,6 +51,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--db", default=None, help="SQLite database path")
     parser.add_argument("--export-dir", default=None, help="Markdown export directory")
     parser.add_argument("--language-tool-url", default=None, help="Optional LanguageTool server URL")
+    parser.add_argument("--analyzer", choices=["local", "openai"], default=None, help="Analyzer backend")
+    parser.add_argument("--openai-base-url", default=None, help="OpenAI-compatible API base URL")
+    parser.add_argument("--openai-model", default=None, help="OpenAI-compatible chat model")
+    parser.add_argument("--openai-timeout", type=float, default=None, help="OpenAI request timeout in seconds")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     init_parser = subparsers.add_parser("init", help="Initialize local database")
@@ -139,7 +155,7 @@ def cmd_analyze(args: argparse.Namespace, config: AppConfig) -> int:
             issues = prechecker.check(input_row["text"], int(input_row["id"]))
             candidates_count += store.add_candidates(issues)
             candidates = store.candidates_for_input(int(input_row["id"]))
-            events = analyze_input(input_row, candidates)
+            events = analyze_with_config(config, input_row, candidates)
             for event in events:
                 store.add_learning_event(event)
                 events_count += 1
@@ -149,6 +165,26 @@ def cmd_analyze(args: argparse.Namespace, config: AppConfig) -> int:
         return 0
     finally:
         store.close()
+
+
+def analyze_with_config(config: AppConfig, input_row: object, candidates: list[object]) -> list[object]:
+    if config.analyzer == "local":
+        return analyze_input(input_row, candidates)
+    if config.analyzer != "openai":
+        raise ValueError(f"Unsupported analyzer: {config.analyzer}")
+    if not config.openai_api_key:
+        raise ValueError("OPENAI_API_KEY is required when using the OpenAI analyzer")
+    if not config.openai_model:
+        raise ValueError("OPENAI_MODEL or --openai-model is required when using the OpenAI analyzer")
+    analyzer = OpenAIChatAnalyzer(
+        OpenAIAnalyzerConfig(
+            api_key=config.openai_api_key,
+            model=config.openai_model,
+            base_url=config.openai_base_url,
+            timeout_seconds=config.openai_timeout_seconds,
+        )
+    )
+    return analyzer.analyze(input_row, candidates)
 
 
 def cmd_review(args: argparse.Namespace, config: AppConfig) -> int:
@@ -245,7 +281,7 @@ def cmd_check_text(args: argparse.Namespace, config: AppConfig) -> int:
         prechecker = Prechecker(PrecheckConfig(language_tool_url=config.language_tool_url))
         issues = prechecker.check(prepared.text, input_id)
         store.add_candidates(issues)
-        events = analyze_input(row, store.candidates_for_input(input_id)) if row else []
+        events = analyze_with_config(config, row, store.candidates_for_input(input_id)) if row else []
         event_ids = [store.add_learning_event(event) for event in events]
         store.mark_input_analyzed(input_id)
         print(json.dumps({"stored": True, "input_id": input_id, "event_ids": event_ids}, ensure_ascii=False))

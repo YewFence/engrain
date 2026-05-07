@@ -9,6 +9,7 @@ from pathlib import Path
 from english_learn.analyze import analyze_input
 from english_learn.db import Store
 from english_learn.exporters import export_handbook
+from english_learn.llm import OpenAIAnalyzerConfig, OpenAIChatAnalyzer
 from english_learn.loaders import get_loader
 from english_learn.mcp_contract import contract
 from english_learn.precheck import Prechecker
@@ -291,6 +292,75 @@ class PipelineTest(unittest.TestCase):
                 handbook = handbook_path.read_text(encoding="utf-8")
                 self.assertIn(GENERATED_MARKER, handbook)
                 self.assertIn("Practice:", handbook)
+            finally:
+                store.close()
+
+    def test_openai_chat_analyzer_parses_structured_events(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp) / "db.sqlite3")
+            store.init()
+            try:
+                raw = get_loader("codex").load(make_jsonl(tmp, "Can you help me to fix this issue in my local?"))[0]
+                prepared = prepare_input(raw)
+                self.assertIsNotNone(prepared)
+                input_id = store.add_input(prepared)
+                self.assertIsNotNone(input_id)
+                row = store.get_input(input_id)
+                self.assertIsNotNone(row)
+                issues = Prechecker().check(row["text"], input_id)
+                store.add_candidates(issues)
+
+                analyzer = OpenAIChatAnalyzer(OpenAIAnalyzerConfig(api_key="test", model="gpt-test"))
+                analyzer_response = {
+                    "choices": [
+                        {
+                            "message": {
+                                "content": json.dumps(
+                                    {
+                                        "events": [
+                                            {
+                                                "original_text": row["text"],
+                                                "natural_text": "Could you help me fix this issue locally?",
+                                                "issue_type": "tone",
+                                                "explanation": "Could you help me is smoother, and help takes a bare verb.",
+                                                "reusable_rule": "Use Could you help me plus a bare verb for polite requests.",
+                                                "similar_expressions": [
+                                                    "Could you help me debug this?",
+                                                    "Could you help me understand this failure?",
+                                                ],
+                                                "practice_type": "request-polishing",
+                                                "severity": 3,
+                                                "review_priority": 4.4,
+                                                "output_markdown": True,
+                                                "output_anki": True,
+                                                "ignored": False,
+                                            },
+                                            {
+                                                "ignored": True,
+                                                "issue_type": "style",
+                                                "explanation": "Low-value issue.",
+                                                "reusable_rule": "Ignore low-value issue.",
+                                            },
+                                        ]
+                                    }
+                                )
+                            }
+                        }
+                    ]
+                }
+                from english_learn import llm
+
+                original_post = llm.post_openai_chat_completions
+                llm.post_openai_chat_completions = lambda config, payload: analyzer_response
+                try:
+                    events = analyzer.analyze(row, store.candidates_for_input(input_id))
+                finally:
+                    llm.post_openai_chat_completions = original_post
+
+                self.assertEqual(len(events), 1)
+                self.assertEqual(events[0].generated_by, "openai-chat-completions")
+                self.assertEqual(events[0].natural_text, "Could you help me fix this issue locally?")
+                self.assertTrue(events[0].output_anki)
             finally:
                 store.close()
 
