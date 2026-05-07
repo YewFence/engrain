@@ -2,7 +2,7 @@
 name = "english-learn"
 version = "0.1.0"
 description = "Local-first English learning agent for real user writing."
-readme = "vision.md"
+readme = "README.md"
 requires-python = ">=3.11"
 authors = [{ name = "yewfence" }]
 dependencies = [
