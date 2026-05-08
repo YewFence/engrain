@@ -18,7 +18,7 @@ class OpenAIAnalyzerConfig:
     api_key: str
     model: str
     base_url: str = "https://api.openai.com/v1"
-    timeout_seconds: float = 45.0
+    timeout_seconds: float = 600.0
 
 
 class OpenAIChatAnalyzer:
@@ -41,6 +41,7 @@ class OpenAIChatAnalyzer:
         return {
             "model": self.config.model,
             "temperature": 0.2,
+            "stream": True,
             "response_format": {"type": "json_object"},
             "messages": [
                 {
@@ -63,6 +64,8 @@ class OpenAIChatAnalyzer:
 
 
 def post_openai_chat_completions(config: OpenAIAnalyzerConfig, payload: dict[str, Any]) -> dict[str, Any]:
+    if payload.get("stream"):
+        return stream_openai_chat_completions(config, payload)
     url = config.base_url.rstrip("/") + "/chat/completions"
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     request = urllib.request.Request(
@@ -82,6 +85,84 @@ def post_openai_chat_completions(config: OpenAIAnalyzerConfig, payload: dict[str
         raise LLMAnalyzerError(f"OpenAI analyzer HTTP {exc.code}: {detail}") from exc
     except (OSError, json.JSONDecodeError) as exc:
         raise LLMAnalyzerError(f"OpenAI analyzer request failed: {exc}") from exc
+
+
+def stream_openai_chat_completions(config: OpenAIAnalyzerConfig, payload: dict[str, Any]) -> dict[str, Any]:
+    url = config.base_url.rstrip("/") + "/chat/completions"
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    request = urllib.request.Request(
+        url,
+        data=body,
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {config.api_key}",
+            "Content-Type": "application/json",
+            "Accept": "text/event-stream",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=config.timeout_seconds) as response:
+            content = message_content_from_sse_lines(iter(response))
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")
+        raise LLMAnalyzerError(f"OpenAI analyzer HTTP {exc.code}: {detail}") from exc
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise LLMAnalyzerError(f"OpenAI analyzer request failed: {exc}") from exc
+
+    if not content.strip():
+        raise LLMAnalyzerError("OpenAI analyzer streamed no message content")
+    return {"choices": [{"message": {"content": content}}]}
+
+
+def message_content_from_sse_lines(lines: Any) -> str:
+    chunks: list[str] = []
+    finished = False
+    finish_reason = None
+    for raw_line in lines:
+        line = raw_line.decode("utf-8").strip()
+        if not line or line.startswith(":"):
+            continue
+        if not line.startswith("data:"):
+            continue
+        data = line.removeprefix("data:").strip()
+        if data == "[DONE]":
+            finished = True
+            break
+        event = json.loads(data)
+        reason = first_choice_finish_reason(event)
+        if reason is not None:
+            finish_reason = reason
+        delta = first_choice_delta(event)
+        content = delta.get("content")
+        if isinstance(content, str):
+            chunks.append(content)
+    if not finished:
+        raise LLMAnalyzerError("OpenAI analyzer stream ended before [DONE]")
+    if finish_reason not in {None, "stop"}:
+        raise LLMAnalyzerError(f"OpenAI analyzer stream finished with {finish_reason}")
+    return "".join(chunks)
+
+
+def first_choice_delta(event: dict[str, Any]) -> dict[str, Any]:
+    choices = event.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return {}
+    first = choices[0]
+    if not isinstance(first, dict):
+        return {}
+    delta = first.get("delta")
+    return delta if isinstance(delta, dict) else {}
+
+
+def first_choice_finish_reason(event: dict[str, Any]) -> str | None:
+    choices = event.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return None
+    first = choices[0]
+    if not isinstance(first, dict):
+        return None
+    reason = first.get("finish_reason")
+    return reason if isinstance(reason, str) else None
 
 
 def first_message_content(data: dict[str, Any]) -> str:
@@ -238,4 +319,5 @@ __all__ = [
     "LLMAnalyzerError",
     "OpenAIAnalyzerConfig",
     "OpenAIChatAnalyzer",
+    "message_content_from_sse_lines",
 ]

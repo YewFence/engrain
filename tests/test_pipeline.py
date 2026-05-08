@@ -9,7 +9,12 @@ from pathlib import Path
 from english_learn.analyze import analyze_input
 from english_learn.db import Store
 from english_learn.exporters import export_handbook
-from english_learn.llm import OpenAIAnalyzerConfig, OpenAIChatAnalyzer
+from english_learn.llm import (
+    LLMAnalyzerError,
+    OpenAIAnalyzerConfig,
+    OpenAIChatAnalyzer,
+    message_content_from_sse_lines,
+)
 from english_learn.loaders import get_loader
 from english_learn.mcp_contract import contract
 from english_learn.orm import LearningEventModel
@@ -511,6 +516,34 @@ class PipelineTest(unittest.TestCase):
                 self.assertIn("Focus Patterns", markdown)
             finally:
                 store.close()
+
+    def test_openai_streaming_parser_joins_delta_content(self) -> None:
+        lines = [
+            b'data: {"choices":[{"delta":{"role":"assistant"}}]}\n',
+            b'data: {"choices":[{"delta":{"content":"{\\"events\\":"}}]}\n',
+            b'data: {"choices":[{"delta":{"content":"[]}"}}]}\n',
+            b"data: [DONE]\n",
+        ]
+
+        self.assertEqual(message_content_from_sse_lines(lines), '{"events":[]}')
+
+    def test_openai_streaming_parser_requires_done_marker(self) -> None:
+        lines = [
+            b'data: {"choices":[{"delta":{"content":"{\\"events\\":[]}"}}]}\n',
+        ]
+
+        with self.assertRaisesRegex(LLMAnalyzerError, "ended before"):
+            message_content_from_sse_lines(lines)
+
+    def test_openai_streaming_parser_rejects_truncated_content(self) -> None:
+        lines = [
+            b'data: {"choices":[{"delta":{"content":"{\\"events\\":"}}]}\n',
+            b'data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n',
+            b"data: [DONE]\n",
+        ]
+
+        with self.assertRaisesRegex(LLMAnalyzerError, "length"):
+            message_content_from_sse_lines(lines)
 
 
 def make_jsonl(tmp: str, content: str, name: str = "session.jsonl") -> Path:

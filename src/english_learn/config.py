@@ -9,7 +9,7 @@ DEFAULT_HOME = Path(".english-learn")
 DEFAULT_DB_PATH = DEFAULT_HOME / "english-learn.sqlite3"
 DEFAULT_EXPORT_DIR = Path("exports") / "english-learn"
 DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
-DEFAULT_OPENAI_TIMEOUT_SECONDS = 45.0
+DEFAULT_OPENAI_TIMEOUT_SECONDS = 600.0
 
 
 @dataclass(slots=True)

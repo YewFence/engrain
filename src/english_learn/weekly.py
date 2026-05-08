@@ -302,6 +302,7 @@ def render_weekly_review_openai(stats: dict[str, Any], config: OpenAIAnalyzerCon
     payload = {
         "model": config.model,
         "temperature": 0.2,
+        "stream": True,
         "response_format": {"type": "json_object"},
         "messages": [
             {"role": "system", "content": weekly_system_prompt()},
