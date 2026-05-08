@@ -2,22 +2,6 @@
 
 这里收集使用 English Learn 时最常见的问题和排查方式。
 
-## 命令找不到
-
-现象。
-
-```text
-english-learn: command not found
-```
-
-处理方式是通过 uv 运行项目脚本。
-
-```bash
-uv run english-learn --help
-```
-
-如果 `uv` 本身不存在，需要先安装 uv。
-
 ## 数据库没有创建
 
 先运行初始化。
