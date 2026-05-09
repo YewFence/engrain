@@ -48,7 +48,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="english-learn")
+    parser = argparse.ArgumentParser(prog="engrain")
     parser.add_argument("--db", default=None, help="SQLite database path")
     parser.add_argument("--export-dir", default=None, help="Markdown export directory")
     parser.add_argument("--language-tool-url", default=None, help="Optional LanguageTool server URL")

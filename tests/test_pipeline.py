@@ -6,23 +6,23 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from english_learn.analyze import analyze_input
-from english_learn.db import Store
-from english_learn.exporters import export_handbook
-from english_learn.llm import (
+from engrain.analyze import analyze_input
+from engrain.db import Store
+from engrain.exporters import export_handbook
+from engrain.llm import (
     LLMAnalyzerError,
     OpenAIAnalyzerConfig,
     OpenAIChatAnalyzer,
     message_content_from_sse_lines,
 )
-from english_learn.loaders import get_loader
-from english_learn.mcp_contract import contract
-from english_learn.orm import LearningEventModel
-from english_learn.precheck import Prechecker
-from english_learn.practice import generate_practice
-from english_learn.review import generate_daily_review
-from english_learn.sanitize import GENERATED_MARKER, prepare_input
-from english_learn.weekly import generate_weekly_review, week_window, weekly_stats
+from engrain.loaders import get_loader
+from engrain.mcp_contract import contract
+from engrain.orm import LearningEventModel
+from engrain.precheck import Prechecker
+from engrain.practice import generate_practice
+from engrain.review import generate_daily_review
+from engrain.sanitize import GENERATED_MARKER, prepare_input
+from engrain.weekly import generate_weekly_review, week_window, weekly_stats
 
 
 class PipelineTest(unittest.TestCase):
@@ -355,7 +355,7 @@ class PipelineTest(unittest.TestCase):
                         }
                     ]
                 }
-                from english_learn import llm
+                from engrain import llm
 
                 original_post = llm.post_openai_chat_completions
                 llm.post_openai_chat_completions = lambda config, payload: analyzer_response
@@ -486,7 +486,7 @@ class PipelineTest(unittest.TestCase):
                     store.add_learning_event(event)
                 store.mark_input_analyzed(input_id)
 
-                from english_learn import weekly
+                from engrain import weekly
 
                 original_post = weekly.post_openai_chat_completions
                 weekly.post_openai_chat_completions = lambda config, payload: {

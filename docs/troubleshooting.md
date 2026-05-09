@@ -1,19 +1,19 @@
 # Troubleshooting
 
-这里收集使用 English Learn 时最常见的问题和排查方式。
+这里收集使用 Engrain 时最常见的问题和排查方式。
 
 ## 数据库没有创建
 
 先运行初始化。
 
 ```bash
-uv run english-learn init
+uv run engrain init
 ```
 
 如果你用了自定义数据库路径，确认全局参数写在子命令之前。
 
 ```bash
-uv run english-learn --db ./data/english.sqlite3 init
+uv run engrain --db ./data/english.sqlite3 init
 ```
 
 ## 导入结果全是 filtered
@@ -39,7 +39,7 @@ uv run english-learn --db ./data/english.sqlite3 init
 先看统计。
 
 ```bash
-uv run english-learn stats
+uv run engrain stats
 ```
 
 如果 `pending_inputs` 为 0，说明没有待分析输入。如果 `candidate_issues` 有增长但 `learning_events` 没增长，说明当前文本没有命中高价值规则，或者 OpenAI 分析器把问题标记为 ignored。
@@ -47,8 +47,8 @@ uv run english-learn stats
 可以用内置样例句验证链路。
 
 ```bash
-uv run english-learn check-text "i has a problem and it works in my local."
-uv run english-learn stats
+uv run engrain check-text "i has a problem and it works in my local."
+uv run engrain stats
 ```
 
 ## OpenAI 分析器报错
@@ -58,7 +58,7 @@ uv run english-learn stats
 ```bash
 export OPENAI_API_KEY="..."
 export OPENAI_MODEL="gpt-4.1-mini"
-uv run english-learn --analyzer openai analyze
+uv run engrain --analyzer openai analyze
 ```
 
 如果使用兼容服务，检查 `OPENAI_BASE_URL` 是否以 `/v1` 结尾，项目会自动拼接 `/chat/completions`。
@@ -70,7 +70,7 @@ export OPENAI_BASE_URL="https://your-compatible-endpoint/v1"
 如果模型没有返回 JSON 对象，分析器会报结构化解析错误。需要换成支持 JSON 输出的模型，或先使用本地分析器。
 
 ```bash
-uv run english-learn --analyzer local analyze
+uv run engrain --analyzer local analyze
 ```
 
 ## LanguageTool 不可用
@@ -80,7 +80,7 @@ uv run english-learn --analyzer local analyze
 检查服务地址。
 
 ```bash
-uv run english-learn --language-tool-url http://localhost:8081 analyze
+uv run engrain --language-tool-url http://localhost:8081 analyze
 ```
 
 项目实际调用路径是 `/v2/check`。
@@ -113,8 +113,8 @@ No review target is available yet. Import and analyze some user English first.
 说明数据库里还没有错误模式。先完成一次导入和分析，或用 `check-text` 验证。
 
 ```bash
-uv run english-learn check-text "i has a problem and it works in my local."
-uv run english-learn practice
+uv run engrain check-text "i has a problem and it works in my local."
+uv run engrain practice
 ```
 
 ## 日期格式错误
@@ -122,8 +122,8 @@ uv run english-learn practice
 日期参数必须使用 `YYYY-MM-DD`。
 
 ```bash
-uv run english-learn review --date 2026-05-07
-uv run english-learn weekly-review --week 2026-05-07
+uv run engrain review --date 2026-05-07
+uv run engrain weekly-review --week 2026-05-07
 ```
 
 周复盘的 `--week` 可以是目标周内任意一天，不要求必须是周一。

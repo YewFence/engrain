@@ -13,7 +13,7 @@ uv sync
 运行命令行入口。
 
 ```bash
-uv run english-learn --help
+uv run engrain --help
 ```
 
 ## 运行测试
@@ -27,7 +27,7 @@ uv run pytest
 ## 项目结构
 
 ```text
-src/english_learn/
+src/engrain/
   analyze.py
   cli.py
   config.py
@@ -72,13 +72,13 @@ tests/
 项目使用 Alembic 迁移，迁移文件在。
 
 ```text
-src/english_learn/migrations/
+src/engrain/migrations/
 ```
 
 初始化数据库时会执行。
 
 ```bash
-uv run english-learn init
+uv run engrain init
 ```
 
 代码中对应 `Store.init()`，它会调用 Alembic upgrade 到 head。
@@ -132,5 +132,5 @@ uv run pytest
 如果修改了命令行行为，也建议查看帮助输出。
 
 ```bash
-uv run english-learn --help
+uv run engrain --help
 ```

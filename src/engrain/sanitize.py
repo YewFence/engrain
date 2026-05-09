@@ -6,7 +6,7 @@ from dataclasses import replace
 
 from .models import InputRecord
 
-GENERATED_MARKER = "<!-- english-learn:generated -->"
+GENERATED_MARKER = "<!-- engrain:generated -->"
 
 EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 URL_RE = re.compile(r"https?://[^\s)>\]]+|www\.[^\s)>\]]+")
@@ -31,7 +31,7 @@ def normalize_text(text: str) -> str:
 
 
 def is_generated_content(text: str) -> bool:
-    return GENERATED_MARKER in text or "english-learn generated" in text.lower()
+    return GENERATED_MARKER in text or "engrain generated" in text.lower()
 
 
 def redact_sensitive(text: str) -> tuple[str, bool]:

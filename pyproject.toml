@@ -1,7 +1,7 @@
 [project]
-name = "english-learn"
+name = "engrain"
 version = "0.1.0"
-description = "Local-first English learning agent for real user writing."
+description = "Local-first English learning agent that captures, analyzes, and reinforces your real writing patterns."
 readme = "README.md"
 requires-python = ">=3.11"
 authors = [{ name = "yewfence" }]
@@ -11,14 +11,14 @@ dependencies = [
 ]
 
 [project.scripts]
-english-learn = "english_learn.cli:main"
+engrain = "engrain.cli:main"
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/english_learn"]
+packages = ["src/engrain"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

@@ -7,19 +7,19 @@
 `review` 会输出当天最值得关注的 2~3 个错误模式，把复盘 Markdown 打印到终端，同时更新数据库里的复盘状态：
 
 ```bash
-uv run english-learn review
+uv run engrain review
 ```
 
 指定日期：
 
 ```bash
-uv run english-learn review --date 2026-05-07
+uv run engrain review --date 2026-05-07
 ```
 
 限制数量：
 
 ```bash
-uv run english-learn review --limit 3
+uv run engrain review --limit 3
 ```
 
 日复盘只查目标日期的学习事件。如果那天没有可复盘的内容，会显示暂无事件，不会把其他日期的记录混进来。默认日期按 UTC 当前日期计算。
@@ -40,7 +40,7 @@ uv run english-learn review --limit 3
 如果只想把同样的内容写入文件，用 `export-daily`。它内部调用同一套复盘逻辑，因此也会有相同的标记和冷却期行为：
 
 ```bash
-uv run english-learn export-daily
+uv run engrain export-daily
 ```
 
 ## 周统计
@@ -48,8 +48,8 @@ uv run english-learn export-daily
 周统计输出 JSON，适合接入脚本或界面：
 
 ```bash
-uv run english-learn weekly-stats
-uv run english-learn weekly-stats --week 2026-05-07 --limit 10
+uv run engrain weekly-stats
+uv run engrain weekly-stats --week 2026-05-07 --limit 10
 ```
 
 `--week` 可以传目标周内的任意一天，系统自动计算 ISO 周范围。
@@ -66,16 +66,16 @@ uv run english-learn weekly-stats --week 2026-05-07 --limit 10
 ## 周复盘
 
 ```bash
-uv run english-learn weekly-review
-uv run english-learn weekly-review --week 2026-05-07 --limit 5
+uv run engrain weekly-review
+uv run engrain weekly-review --week 2026-05-07 --limit 5
 ```
 
 周复盘默认用本地模板。可以指定渲染器：
 
 ```bash
-uv run english-learn weekly-review --renderer local
-uv run english-learn weekly-review --renderer openai
-uv run english-learn weekly-review --renderer auto
+uv run engrain weekly-review --renderer local
+uv run engrain weekly-review --renderer openai
+uv run engrain weekly-review --renderer auto
 ```
 
 OpenAI 渲染器只接收脱敏后的聚合统计，不会上传原始历史数据。
@@ -85,13 +85,13 @@ OpenAI 渲染器只接收脱敏后的聚合统计，不会上传原始历史数�
 短陪练会挑一个到期的错误模式。如果没有到期模式，就选当前优先级最高的：
 
 ```bash
-uv run english-learn practice
+uv run engrain practice
 ```
 
 指定轮次：
 
 ```bash
-uv run english-learn practice --rounds 5
+uv run engrain practice --rounds 5
 ```
 
 轮次会被限制在 3~5 之间，传入更小或更大的值都会压到这个范围。
@@ -110,13 +110,13 @@ uv run english-learn practice --rounds 5
 记录指定错误模式的复习结果：
 
 ```bash
-uv run english-learn review-result --pattern-id 1 --result good
+uv run engrain review-result --pattern-id 1 --result good
 ```
 
 生成陪练的同时记录结果：
 
 ```bash
-uv run english-learn practice --rounds 4 --result hard
+uv run engrain practice --rounds 4 --result hard
 ```
 
 这会同时写入复习历史，并更新最近一次 practice session 的结果。
@@ -126,15 +126,15 @@ uv run english-learn practice --rounds 4 --result hard
 导出日复盘：
 
 ```bash
-uv run english-learn export-daily
-uv run english-learn export-daily --date 2026-05-07 --limit 3
+uv run engrain export-daily
+uv run engrain export-daily --date 2026-05-07 --limit 3
 ```
 
 导出周复盘：
 
 ```bash
-uv run english-learn export-weekly
-uv run english-learn export-weekly --week 2026-05-07 --limit 5
+uv run engrain export-weekly
+uv run engrain export-weekly --week 2026-05-07 --limit 5
 ```
 
 导出的文件会写入配置的导出目录。
@@ -144,10 +144,10 @@ uv run english-learn export-weekly --week 2026-05-07 --limit 5
 建议先积累少量真实输入，再开始看复盘：
 
 ```bash
-uv run english-learn import --loader codex --path /path/to/history
-uv run english-learn analyze --limit 50
-uv run english-learn review
-uv run english-learn practice --rounds 4
+uv run engrain import --loader codex --path /path/to/history
+uv run engrain analyze --limit 50
+uv run engrain review
+uv run engrain practice --rounds 4
 ```
 
 如果复盘显示「暂无事件」，通常是因为还没有导入合格英文、还没有执行 `analyze`，或者错误模式正在冷却期内。

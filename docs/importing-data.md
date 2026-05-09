@@ -1,6 +1,6 @@
 # 导入数据
 
-English Learn 的导入流程只会读取你自己写的英文，系统提示、工具结果、模型回复这些都不会被当成学习材料。
+Engrain 的导入流程只会读取你自己写的英文，系统提示、工具结果、模型回复这些都不会被当成学习材料。
 
 ## 导入做了什么
 
@@ -38,25 +38,25 @@ Codex 和 Claude Code 主要读取 JSONL 记录，OpenCode 可以读取 SQLite �
 不确定范围时，先传窄一点。例如只导入 Codex 某一天：
 
 ```bash
-uv run english-learn import --loader codex --path ~/.codex/sessions/2026/05/07
+uv run engrain import --loader codex --path ~/.codex/sessions/2026/05/07
 ```
 
 只导入一个 Codex 会话：
 
 ```bash
-uv run english-learn import --loader codex --path ~/.codex/sessions/2026/05/07/rollout-2026-05-07T10-20-30-session.jsonl
+uv run engrain import --loader codex --path ~/.codex/sessions/2026/05/07/rollout-2026-05-07T10-20-30-session.jsonl
 ```
 
 导入 Claude Code 的一个项目目录：
 
 ```bash
-uv run english-learn import --loader claude-code --path ~/.claude/projects/some-project
+uv run engrain import --loader claude-code --path ~/.claude/projects/some-project
 ```
 
 导入 OpenCode 的 SQLite 文件：
 
 ```bash
-uv run english-learn import --loader opencode --path ~/.local/share/opencode/opencode.db
+uv run engrain import --loader opencode --path ~/.local/share/opencode/opencode.db
 ```
 
 ## 时间归属
@@ -74,13 +74,13 @@ uv run english-learn import --loader opencode --path ~/.local/share/opencode/ope
 复盘按学习事件日期过滤。所以如果你今天分析了 4 月 30 号的记录，应该用：
 
 ```bash
-uv run english-learn review --date 2026-04-30
+uv run engrain review --date 2026-04-30
 ```
 
 看一周的历史导入结果，用周复盘：
 
 ```bash
-uv run english-learn weekly-review --week 2026-04-30
+uv run engrain weekly-review --week 2026-04-30
 ```
 
 ## 导入和分析的关系
@@ -93,10 +93,10 @@ uv run english-learn weekly-review --week 2026-04-30
 一次完整的处理流程：
 
 ```bash
-uv run english-learn import --loader codex --path /path/to/history
-uv run english-learn stats
-uv run english-learn analyze --limit 50
-uv run english-learn review
+uv run engrain import --loader codex --path /path/to/history
+uv run engrain stats
+uv run engrain analyze --limit 50
+uv run engrain review
 ```
 
 ## 支持的 loader
@@ -111,7 +111,7 @@ uv run english-learn review
 ## Codex
 
 ```bash
-uv run english-learn import --loader codex --path /path/to/codex/history
+uv run engrain import --loader codex --path /path/to/codex/history
 ```
 
 Codex loader 优先识别 Codex JSONL 结构，读取 `response_item` 中 role 为 `user` 的消息。会跳过 session meta、系统注入、环境上下文、权限上下文和子 agent 会话。
@@ -129,7 +129,7 @@ Codex loader 优先识别 Codex JSONL 结构，读取 `response_item` 中 role �
 ## OpenCode
 
 ```bash
-uv run english-learn import --loader opencode --path /path/to/opencode/storage
+uv run engrain import --loader opencode --path /path/to/opencode/storage
 ```
 
 OpenCode loader 支持读取 SQLite 存储。它会查找 `message` 和 `part` 表，只保留 role 为 `user` 的消息，把对应文本 part 合并成输入。
@@ -152,7 +152,7 @@ OpenCode loader 支持读取 SQLite 存储。它会查找 `message` 和 `part` �
 ## Claude Code
 
 ```bash
-uv run english-learn import --loader claude-code --path /path/to/claude/projects
+uv run engrain import --loader claude-code --path /path/to/claude/projects
 ```
 
 Claude Code loader 识别 Claude Code JSONL 结构，读取 `message.role` 为 `user` 的内容。会跳过 `agent-` 开头的文件、meta 消息、纯 tool result 消息和命令消息。
@@ -160,7 +160,7 @@ Claude Code loader 识别 Claude Code JSONL 结构，读取 `message.role` 为 `
 `claude` 和 `claude-code` 是等价的：
 
 ```bash
-uv run english-learn import --loader claude --path /path/to/claude/projects
+uv run engrain import --loader claude --path /path/to/claude/projects
 ```
 
 ## 文本日志格式
@@ -183,7 +183,7 @@ User: Can you help me to fix this issue?
 
 | 规则 | 行为 |
 | --- | --- |
-| 生成标记 | 包含 `<!-- english-learn:generated -->` 的内容会被跳过 |
+| 生成标记 | 包含 `<!-- engrain:generated -->` 的内容会被跳过 |
 | 长度 | 过短的文本会被跳过 |
 | 英文占比 | 英文不占主导的内容会被跳过 |
 | 代码块 | 代码块和行内代码在规范化时移除 |

@@ -5,7 +5,7 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy import engine_from_config, pool
 
-from english_learn.orm import Base
+from engrain.orm import Base
 
 config = context.config
 

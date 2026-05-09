@@ -1,11 +1,11 @@
 # MCP Contract
 
-English Learn 当前提供 MCP 接口契约输出，用来描述后续本地 MCP 服务应该暴露哪些工具、schema 和隐私边界。当前版本还没有启动 MCP 服务，只能输出契约 JSON。
+Engrain 当前提供 MCP 接口契约输出，用来描述后续本地 MCP 服务应该暴露哪些工具、schema 和隐私边界。当前版本还没有启动 MCP 服务，只能输出契约 JSON。
 
 ## 输出契约
 
 ```bash
-uv run english-learn mcp-contract
+uv run engrain mcp-contract
 ```
 
 输出内容是 JSON，包含服务名称、版本、隐私策略、schema 和工具定义。
@@ -68,7 +68,7 @@ uv run english-learn mcp-contract
 可以把输出重定向到文件做快照或对接测试。
 
 ```bash
-uv run english-learn mcp-contract > mcp-contract.json
+uv run engrain mcp-contract > mcp-contract.json
 ```
 
 如果后续对契约做破坏性修改，建议同步更新本文档和相关测试。

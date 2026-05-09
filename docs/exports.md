@@ -1,19 +1,19 @@
 # Exports
 
-English Learn 的导出文件都是普通 Markdown，不依赖 Obsidian、Anki 或其他知识库工具。
+Engrain 的导出文件都是普通 Markdown，不依赖 Obsidian、Anki 或其他知识库工具。
 
 ## 默认导出目录
 
 默认导出目录是。
 
 ```text
-exports/english-learn
+exports/engrain
 ```
 
 可以通过全局参数修改。
 
 ```bash
-uv run english-learn --export-dir ./notes/english-learn export-daily
+uv run engrain --export-dir ./notes/engrain export-daily
 ```
 
 ## 生成标记
@@ -21,7 +21,7 @@ uv run english-learn --export-dir ./notes/english-learn export-daily
 所有导出文件都应该包含生成标记。
 
 ```html
-<!-- english-learn:generated -->
+<!-- engrain:generated -->
 ```
 
 导入阶段会跳过带有这个标记的文件，避免把系统生成内容重新当成用户写作输入。
@@ -29,13 +29,13 @@ uv run english-learn --export-dir ./notes/english-learn export-daily
 ## 日复盘导出
 
 ```bash
-uv run english-learn export-daily
+uv run engrain export-daily
 ```
 
 指定日期。
 
 ```bash
-uv run english-learn export-daily --date 2026-05-07
+uv run engrain export-daily --date 2026-05-07
 ```
 
 文件命名格式如下。
@@ -49,13 +49,13 @@ daily-review-YYYY-MM-DD.md
 ## 周复盘导出
 
 ```bash
-uv run english-learn export-weekly
+uv run engrain export-weekly
 ```
 
 指定目标周。
 
 ```bash
-uv run english-learn export-weekly --week 2026-05-07 --renderer local
+uv run engrain export-weekly --week 2026-05-07 --renderer local
 ```
 
 文件命名格式如下。
@@ -69,13 +69,13 @@ weekly-review-YYYY-MM-DD.md
 ## 个人表达手册导出
 
 ```bash
-uv run english-learn export-handbook
+uv run engrain export-handbook
 ```
 
 限制条目数。
 
 ```bash
-uv run english-learn export-handbook --limit 100
+uv run engrain export-handbook --limit 100
 ```
 
 文件名固定为。

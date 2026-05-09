@@ -5,9 +5,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
-DEFAULT_HOME = Path(".english-learn")
-DEFAULT_DB_PATH = DEFAULT_HOME / "english-learn.sqlite3"
-DEFAULT_EXPORT_DIR = Path("exports") / "english-learn"
+DEFAULT_HOME = Path(".engrain")
+DEFAULT_DB_PATH = DEFAULT_HOME / "engrain.sqlite3"
+DEFAULT_EXPORT_DIR = Path("exports") / "engrain"
 DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
 DEFAULT_OPENAI_TIMEOUT_SECONDS = 600.0
 
@@ -36,7 +36,7 @@ class AppConfig:
         openai_timeout_seconds: float | None = None,
     ) -> "AppConfig":
         resolved_openai_model = openai_model or env_value("OPENAI_MODEL") or env_value("OPENAI_CHAT_MODEL")
-        resolved_analyzer = analyzer or env_value("ENGLISH_LEARN_ANALYZER")
+        resolved_analyzer = analyzer or env_value("ENGRAIN_ANALYZER")
         if resolved_analyzer is None:
             resolved_analyzer = "openai" if resolved_openai_model else "local"
 

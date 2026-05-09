@@ -1,6 +1,6 @@
 # Privacy
 
-English Learn 的默认边界是本地优先，只分析用户自己写过的英文，并在分析前做过滤和脱敏。
+Engrain 的默认边界是本地优先，只分析用户自己写过的英文，并在分析前做过滤和脱敏。
 
 ## 本地优先
 
@@ -8,8 +8,8 @@ English Learn 的默认边界是本地优先，只分析用户自己写过的英
 
 | 数据 | 默认位置 |
 | --- | --- |
-| SQLite 数据库 | `.english-learn/english-learn.sqlite3` |
-| Markdown 导出 | `exports/english-learn` |
+| SQLite 数据库 | `.engrain/engrain.sqlite3` |
+| Markdown 导出 | `exports/engrain` |
 
 使用本地规则分析器时，已导入内容的分析、复盘、陪练和导出都可以离线运行。
 
@@ -52,13 +52,13 @@ loader 会尽量跳过这些内容。
 使用 OpenAI 兼容分析器时，请求中会包含当前脱敏用户文本、来源摘要和候选问题，不包含全量聊天历史。
 
 ```bash
-uv run english-learn --analyzer openai analyze
+uv run engrain --analyzer openai analyze
 ```
 
 如果不希望任何分析请求离开本机，请显式使用本地分析器，并不要配置 LanguageTool 远端服务。
 
 ```bash
-uv run english-learn --analyzer local analyze
+uv run engrain --analyzer local analyze
 ```
 
 ## LanguageTool 边界
@@ -66,7 +66,7 @@ uv run english-learn --analyzer local analyze
 配置 `--language-tool-url` 后，项目会把当前脱敏文本发送到对应 LanguageTool 服务。
 
 ```bash
-uv run english-learn --language-tool-url http://localhost:8081 analyze
+uv run engrain --language-tool-url http://localhost:8081 analyze
 ```
 
 如果这个地址是本地服务，文本不会离开本机。如果这个地址是远端服务，就需要按该服务的隐私策略处理。
@@ -76,7 +76,7 @@ uv run english-learn --language-tool-url http://localhost:8081 analyze
 所有导出 Markdown 都带有。
 
 ```html
-<!-- english-learn:generated -->
+<!-- engrain:generated -->
 ```
 
 `prepare_input` 会跳过包含该标记的文本。这个机制可以避免日复盘、周复盘和表达手册被再次导入，污染用户真实英语画像。

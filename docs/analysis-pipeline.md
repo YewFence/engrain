@@ -1,6 +1,6 @@
 # Analysis Pipeline
 
-English Learn 的分析链路从本地输入开始，最终写入学习事件、错误模式和复习状态。
+Engrain 的分析链路从本地输入开始，最终写入学习事件、错误模式和复习状态。
 
 ## 总览
 
@@ -136,11 +136,11 @@ issue_type::normalized reusable rule
 日常使用时可以分批分析，避免一次处理过多历史记录。
 
 ```bash
-uv run english-learn analyze --limit 50
+uv run engrain analyze --limit 50
 ```
 
 如果使用 OpenAI 兼容分析器，建议先用小批量验证输出质量和成本。
 
 ```bash
-uv run english-learn --analyzer openai analyze --limit 10
+uv run engrain --analyzer openai analyze --limit 10
 ```

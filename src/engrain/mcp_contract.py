@@ -6,12 +6,12 @@ from typing import Any
 
 def contract() -> dict[str, Any]:
     return {
-        "name": "english-learn-local-agent",
+        "name": "engrain-local-agent",
         "version": "0.1.0",
         "privacy": {
             "default": "local-first",
             "history_access": "tools return sanitized summaries, not full raw chat logs",
-            "generated_marker": "<!-- english-learn:generated -->",
+            "generated_marker": "<!-- engrain:generated -->",
             "raw_history_policy": "never return full unsanitized chat history",
         },
         "schemas": {
