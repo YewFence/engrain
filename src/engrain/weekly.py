@@ -13,7 +13,14 @@ from .llm import (
     parse_json_object,
     post_openai_chat_completions,
 )
+from .privacy import public_source_summary_from_stored, sanitize_outbound_payload, sanitize_public_text
 from .sanitize import GENERATED_MARKER
+from .time_utils import (
+    TimezoneLike,
+    local_dates_utc_range,
+    local_today,
+    timezone_name,
+)
 
 
 class WeeklyReviewError(RuntimeError):
@@ -26,6 +33,11 @@ class WeekWindow:
     end: date
     previous_start: date
     previous_end: date
+    start_at: str
+    end_at: str
+    previous_start_at: str
+    previous_end_at: str
+    timezone: str
 
     def as_payload(self) -> dict[str, str]:
         return {
@@ -33,15 +45,33 @@ class WeekWindow:
             "end": self.end.isoformat(),
             "previous_start": self.previous_start.isoformat(),
             "previous_end": self.previous_end.isoformat(),
+            "timezone": self.timezone,
         }
 
 
-def week_window(reference_day: str | None = None) -> WeekWindow:
-    day = parse_reference_day(reference_day) if reference_day else datetime.now(UTC).date()
+def week_window(
+    reference_day: str | None = None,
+    timezone: TimezoneLike = None,
+    *,
+    now: datetime | None = None,
+) -> WeekWindow:
+    day = parse_reference_day(reference_day) if reference_day else local_today(timezone, now=now)
     start = day - timedelta(days=day.weekday())
     end = start + timedelta(days=7)
     previous_start = start - timedelta(days=7)
-    return WeekWindow(start=start, end=end, previous_start=previous_start, previous_end=start)
+    current_bounds = local_dates_utc_range(start, end, timezone)
+    previous_bounds = local_dates_utc_range(previous_start, start, timezone)
+    return WeekWindow(
+        start=start,
+        end=end,
+        previous_start=previous_start,
+        previous_end=start,
+        start_at=current_bounds.start,
+        end_at=current_bounds.end,
+        previous_start_at=previous_bounds.start,
+        previous_end_at=previous_bounds.end,
+        timezone=timezone_name(timezone),
+    )
 
 
 def parse_reference_day(value: str) -> date:
@@ -51,17 +81,32 @@ def parse_reference_day(value: str) -> date:
         raise ValueError("week must use YYYY-MM-DD format") from exc
 
 
-def weekly_stats(store: Store, week: str | None = None, limit: int = 10, example_limit: int = 2) -> dict[str, Any]:
-    window = week_window(week)
-    current_rows = store.pattern_stats_between(window.start.isoformat(), window.end.isoformat(), limit=max(limit * 4, 20))
+def weekly_stats(
+    store: Store,
+    week: str | None = None,
+    limit: int = 10,
+    example_limit: int = 2,
+    timezone: TimezoneLike = None,
+) -> dict[str, Any]:
+    window = week_window(week, timezone=timezone)
+    current_totals = store.activity_totals_between(window.start_at, window.end_at)
+    previous_totals = store.activity_totals_between(
+        window.previous_start_at,
+        window.previous_end_at,
+    )
+    current_rows = store.pattern_stats_between(
+        window.start_at,
+        window.end_at,
+        limit=max(limit * 4, 20),
+    )
     previous_rows = store.pattern_stats_between(
-        window.previous_start.isoformat(),
-        window.previous_end.isoformat(),
+        window.previous_start_at,
+        window.previous_end_at,
         limit=max(limit * 4, 20),
     )
     previous_by_id = {int(row["id"]): row for row in previous_rows}
     current_by_id = {int(row["id"]): row for row in current_rows}
-    review_counts = store.review_counts_between(window.start.isoformat(), window.end.isoformat())
+    review_counts = store.review_counts_between(window.start_at, window.end_at)
 
     focus_patterns = [
         pattern_payload(
@@ -71,6 +116,8 @@ def weekly_stats(store: Store, week: str | None = None, limit: int = 10, example
             review_counts=review_counts.get(int(row["id"]), empty_review_counts()),
             window=window,
             example_limit=example_limit,
+            current_word_count=current_totals["word_count"],
+            previous_word_count=previous_totals["word_count"],
         )
         for row in current_rows
     ]
@@ -80,11 +127,29 @@ def weekly_stats(store: Store, week: str | None = None, limit: int = 10, example
         pattern_delta_payload(
             row,
             current_count=int(current_by_id.get(int(row["id"]), {}).get("event_count", 0)),
+            current_word_count=current_totals["word_count"],
+            previous_word_count=previous_totals["word_count"],
         )
         for row in previous_rows
-        if int(previous_by_id[int(row["id"])]["event_count"]) > int(current_by_id.get(int(row["id"]), {}).get("event_count", 0))
+        if current_totals["word_count"] > 0
+        and previous_totals["word_count"] > 0
+        and occurrence_rate(
+            int(previous_by_id[int(row["id"])]["event_count"]),
+            previous_totals["word_count"],
+        )
+        > occurrence_rate(
+            int(current_by_id.get(int(row["id"]), {}).get("event_count", 0)),
+            current_totals["word_count"],
+        )
     ]
-    improved_patterns.sort(key=lambda item: (item["reduction"], item["previous_event_count"], item["priority"]), reverse=True)
+    improved_patterns.sort(
+        key=lambda item: (
+            item["rate_reduction"],
+            item["previous_event_count"],
+            item["priority"],
+        ),
+        reverse=True,
+    )
 
     reviewed_pattern_ids = list(review_counts.keys())
     reviewed_patterns = store.patterns_by_ids(reviewed_pattern_ids)
@@ -99,8 +164,7 @@ def weekly_stats(store: Store, week: str | None = None, limit: int = 10, example
     return {
         "week": window.as_payload(),
         "totals": {
-            "event_count": sum(int(row["event_count"]) for row in current_rows),
-            "pattern_count": len(current_rows),
+            **current_totals,
             "review_count": total_reviews,
             "struggle_review_count": sum(counts.get("again", 0) + counts.get("hard", 0) for counts in review_counts.values()),
         },
@@ -121,18 +185,20 @@ def pattern_payload(
     review_counts: dict[str, int],
     window: WeekWindow,
     example_limit: int,
+    current_word_count: int,
+    previous_word_count: int,
 ) -> dict[str, Any]:
     event_count = int(row["event_count"])
     examples = [
         {
             "user": event["original_text"],
             "natural": event["natural_text"],
-            "source": event["source_summary"],
+            "source": public_source_summary_from_stored(event["source_summary"]),
         }
         for event in store.events_for_pattern_between(
             int(row["id"]),
-            window.start.isoformat(),
-            window.end.isoformat(),
+            window.start_at,
+            window.end_at,
             limit=example_limit,
         )
     ]
@@ -146,13 +212,22 @@ def pattern_payload(
         "event_count": event_count,
         "previous_event_count": previous_count,
         "delta": event_count - previous_count,
+        "occurrences_per_1000_words": occurrence_rate(event_count, current_word_count),
+        "previous_occurrences_per_1000_words": occurrence_rate(previous_count, previous_word_count),
         "review_results": {**empty_review_counts(), **review_counts},
         "examples": examples,
     }
 
 
-def pattern_delta_payload(row: Any, current_count: int) -> dict[str, Any]:
+def pattern_delta_payload(
+    row: Any,
+    current_count: int,
+    current_word_count: int,
+    previous_word_count: int,
+) -> dict[str, Any]:
     previous_count = int(row["event_count"])
+    current_rate = occurrence_rate(current_count, current_word_count)
+    previous_rate = occurrence_rate(previous_count, previous_word_count)
     return {
         "id": int(row["id"]),
         "title": row["title"],
@@ -164,7 +239,16 @@ def pattern_delta_payload(row: Any, current_count: int) -> dict[str, Any]:
         "previous_event_count": previous_count,
         "delta": current_count - previous_count,
         "reduction": previous_count - current_count,
+        "occurrences_per_1000_words": current_rate,
+        "previous_occurrences_per_1000_words": previous_rate,
+        "rate_reduction": round(previous_rate - current_rate, 3),
     }
+
+
+def occurrence_rate(event_count: int, word_count: int) -> float:
+    if word_count <= 0:
+        return 0.0
+    return round(event_count * 1000.0 / word_count, 3)
 
 
 def review_payload(row: Any, counts: dict[str, int]) -> dict[str, Any]:
@@ -189,8 +273,17 @@ def focus_score(item: dict[str, Any]) -> float:
     return float(item["event_count"]) * 1.4 + growth * 0.9 + float(item["priority"]) + float(item["severity"]) + struggle
 
 
-def weekly_stats_json(store: Store, week: str | None = None, limit: int = 10) -> str:
-    return json.dumps(weekly_stats(store, week=week, limit=limit), ensure_ascii=False, indent=2)
+def weekly_stats_json(
+    store: Store,
+    week: str | None = None,
+    limit: int = 10,
+    timezone: TimezoneLike = None,
+) -> str:
+    return json.dumps(
+        weekly_stats(store, week=week, limit=limit, timezone=timezone),
+        ensure_ascii=False,
+        indent=2,
+    )
 
 
 def generate_weekly_review(
@@ -198,8 +291,9 @@ def generate_weekly_review(
     week: str | None = None,
     limit: int = 5,
     openai_config: OpenAIAnalyzerConfig | None = None,
+    timezone: TimezoneLike = None,
 ) -> str:
-    stats = weekly_stats(store, week=week, limit=limit)
+    stats = weekly_stats(store, week=week, limit=limit, timezone=timezone)
     if openai_config:
         return render_weekly_review_openai(stats, openai_config)
     return render_weekly_review_template(stats)
@@ -208,9 +302,10 @@ def generate_weekly_review(
 def render_weekly_review_template(stats: dict[str, Any]) -> str:
     week = stats["week"]
     totals = stats["totals"]
+    inclusive_end = (date.fromisoformat(week["end"]) - timedelta(days=1)).isoformat()
     lines = [
         GENERATED_MARKER,
-        f"# Weekly Review {week['start']} to {week['end']}",
+        f"# Weekly Review {week['start']} to {inclusive_end}",
         "",
         f"Generated at {datetime.now(UTC).replace(microsecond=0).isoformat()}",
         "",
@@ -239,6 +334,7 @@ def render_weekly_review_template(stats: dict[str, Any]) -> str:
                 f"Type: {pattern['issue_type']}",
                 f"Rule: {pattern['reusable_rule']}",
                 f"Events: {pattern['event_count']} ({delta} vs previous week)",
+                f"Rate: {pattern['occurrences_per_1000_words']:.1f} per 1,000 words",
                 f"Practice: {practice_direction(pattern)}",
                 "",
             ]
@@ -256,7 +352,8 @@ def render_weekly_review_template(stats: dict[str, Any]) -> str:
         lines.extend(["## Improved Signals", ""])
         for pattern in stats["improved_patterns"][:3]:
             lines.append(
-                f"- {pattern['title']}: {pattern['previous_event_count']} to {pattern['event_count']} events"
+                f"- {pattern['title']}: {pattern['previous_occurrences_per_1000_words']:.1f} "
+                f"to {pattern['occurrences_per_1000_words']:.1f} per 1,000 words"
             )
         lines.append("")
 
@@ -299,14 +396,15 @@ def next_week_plan(focus_patterns: list[dict[str, Any]]) -> str:
 
 
 def render_weekly_review_openai(stats: dict[str, Any], config: OpenAIAnalyzerConfig) -> str:
+    public_stats = sanitize_outbound_payload(stats)
     payload = {
         "model": config.model,
         "temperature": 0.2,
-        "stream": True,
+        "stream": False,
         "response_format": {"type": "json_object"},
         "messages": [
             {"role": "system", "content": weekly_system_prompt()},
-            {"role": "user", "content": json.dumps(stats, ensure_ascii=False)},
+            {"role": "user", "content": json.dumps(public_stats, ensure_ascii=False)},
         ],
     }
     data = post_openai_chat_completions(config, payload)
@@ -323,7 +421,7 @@ def render_weekly_review_openai(stats: dict[str, Any], config: OpenAIAnalyzerCon
             f"{GENERATED_MARKER}\n\nThis file is generated by engrain. Do not import it as user writing.",
             1,
         )
-    return markdown
+    return sanitize_public_text(markdown)
 
 
 def weekly_system_prompt() -> str:

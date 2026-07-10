@@ -20,9 +20,16 @@ Codex 和 Claude Code 主要读取 JSONL 记录，OpenCode 可以读取 SQLite �
 - 带生成标记的 Markdown
 - 英文占比不足或太短的文本
 
-留下来的用户英文会先做规范化——移除代码块和行内代码、折叠多余空白——然后对邮箱、网址、密钥、令牌和本地路径做脱敏替换。最后基于脱敏后的文本生成哈希去重。
+留下来的用户英文会先做规范化——移除代码块和行内代码、折叠多余空白——然后对邮箱、网址、密钥、令牌和本地路径做脱敏替换。最后基于脱敏后的文本生成内容哈希，用来复用分析结果。
 
-导入成功后，合格文本写入 `inputs` 表，标记为 `analyzed=false`。此时还没有候选问题、学习事件、错误模式、复习状态这些东西，只是进了待分析队列。
+导入成功后，系统分别保存两层记录：
+
+| 表 | 语义 |
+| --- | --- |
+| `inputs` | 唯一的规范化、脱敏且大小写敏感的内容；新内容标记为 `analyzed=false`，进入待分析队列 |
+| `source_occurrences` | 每次不同来源的真实出现，保留原始发生时间和本地追溯信息 |
+
+大小写完全一致的同一句文本在不同会话里出现时，不会重复创建或重复分析 `inputs` 内容，但会新增 occurrence。若这份内容已经分析过，系统会直接为新 occurrence 建立 learning observations，让触发次数和历史日期仍然准确。`i` 与 `I` 会被视为不同内容，分别分析。
 
 ## --path 怎么填
 
@@ -61,20 +68,26 @@ uv run engrain import --loader opencode --path ~/.local/share/opencode/opencode.
 
 ## 时间归属
 
-导入不会把所有记录都标成「今天」。loader 会尽量用原始消息里的时间戳作为 `inputs.created_at`：
+导入不会把所有记录都标成「今天」。loader 会尽量用原始消息里的时间戳作为 `source_occurrences.occurred_at`：
 
 - Codex：JSONL 的行时间
 - Claude Code：`timestamp` 字段
 - OpenCode：SQLite 的 `time_created`
 
-然后 `analyze` 会把生成的学习事件日期设为对应输入的原始日期。
+`analyze` 会把内容级学习事件映射成 occurrence 级的 `learning_observations`，并沿用各自的 `occurred_at`。持久化时间统一使用 UTC。
 
 如果原始记录没有消息时间（比如普通文本日志），系统会退回用文件修改时间。同一文件里的多个片段会用同一个文件修改时间。
 
-复盘按学习事件日期过滤。所以如果你今天分析了 4 月 30 号的记录，应该用：
+日复盘和周统计会先按配置的 IANA 时区，把本地日/周边界转换成 UTC 半开区间，再按 observation 的真实发生时间过滤。所以如果你今天分析了当地 4 月 30 号的记录，它仍然归到当地 4 月 30 号：
 
 ```bash
 uv run engrain review --date 2026-04-30
+```
+
+默认使用系统 IANA 时区，也可以显式覆盖；全局参数要写在子命令前：
+
+```bash
+uv run engrain --timezone Asia/Shanghai review --date 2026-04-30
 ```
 
 看一周的历史导入结果，用周复盘：
@@ -87,8 +100,8 @@ uv run engrain weekly-review --week 2026-04-30
 
 导入和分析是分开的两步，这样你可以安全地重复导入，也可以先看统计再决定要不要分析：
 
-1. **`import`** — 读取本地记录，抽取用户英文，脱敏，过滤，去重，写入待分析队列
-2. **`analyze`** — 把待分析文本转成候选问题、学习事件、错误模式和复习状态
+1. **`import`** — 读取本地记录，抽取用户英文，脱敏和过滤；复用相同内容，同时逐次保存真实 occurrence
+2. **`analyze`** — 把待分析内容原子地转成候选问题、学习事件、错误模式、learning observations 和复习状态
 
 一次完整的处理流程：
 
@@ -188,7 +201,7 @@ User: Can you help me to fix this issue?
 | 英文占比 | 英文不占主导的内容会被跳过 |
 | 代码块 | 代码块和行内代码在规范化时移除 |
 | 注入上下文 | AGENTS、environment、permissions、skills 等上下文会被跳过 |
-| 重复输入 | 相同规范化内容只保留一条 |
+| 重复内容 | 大小写一致的相同规范化内容复用一条 `inputs` 内容，但不同来源 occurrence 仍各自保留 |
 
 ## 脱敏规则
 
@@ -203,18 +216,35 @@ User: Can you help me to fix this issue?
 | Unix 本地路径 | `<PATH_1>` |
 | Windows 本地路径 | `<PATH_1>` |
 
-## 去重
+## 内容复用与幂等导入
 
-去重基于脱敏后、规范化后、小写化后的文本哈希。重复输入不会新增 `inputs` 记录，但会把重复来源记录到原输入的 metadata 里。
+内容复用基于脱敏后、规范化且保留大小写的文本哈希。大小写本身可能就是英语错误，因此 `i have a problem` 和 `I have a problem` 不会共享 content 或分析缓存。
+
+source occurrence identity 优先由 provider、session ID 和 source ID 组成。只要 session ID 或 source ID 任一存在，`source_path` 就不参与 source key；移动同一日志、保持消息 ID 不变后重新导入，仍会命中原 occurrence。只有两个稳定 ID 都缺失时，才使用路径作为回退身份。
+
+常见情况如下：
+
+| 情况 | 结果 |
+| --- | --- |
+| 大小写一致的相同文本，来自不同会话或消息 ID | 复用 `inputs`，新增 `source_occurrences`，真实触发次数加一 |
+| 同一 provider/session/source，只移动日志路径 | 复用原 occurrence，不重复计数 |
+| 没有 session/source ID，路径发生变化 | 路径是回退 identity，可能新增 occurrence |
+| 文本只差大小写，例如 `i` 与 `I` | 分别创建 content，各自分析 |
+| 完全相同的 source occurrence 再次导入 | 幂等跳过，不重复计数 |
+
+如果同一个 source key 再次出现却对应不同内容，Engrain 会报输入冲突，不会把新内容静默塞进旧记录。
+
+兼容旧数据库时采用惰性升级：旧版依赖路径的 source key 会在稳定 provider/session/source 唯一匹配时被接纳；旧版不区分大小写的 content hash 只有在文本完全一致时才会被接纳并升级，不能吞掉新的大小写变体。
 
 导入结果输出 JSON：
 
 ```json
-{"imported": 1, "duplicate": 0, "filtered": 2}
+{"imported_occurrences": 2, "new_contents": 1, "duplicate_sources": 0, "filtered": 2}
 ```
 
 | 字段 | 说明 |
 | --- | --- |
-| `imported` | 新增输入数 |
-| `duplicate` | 重复输入数 |
+| `imported_occurrences` | 新增真实 occurrence 数 |
+| `new_contents` | 其中首次出现、需要建立 `inputs` 内容的数量 |
+| `duplicate_sources` | 完全相同 source occurrence 的幂等重复数 |
 | `filtered` | 被过滤的输入数 |

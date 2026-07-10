@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import asdict, is_dataclass
+import hashlib
 import json
 import sys
+import uuid
 from pathlib import Path
+from typing import Any
 
 from .analyze import analyze_input
 from .config import AppConfig
@@ -12,11 +16,11 @@ from .exporters import export_daily_review, export_handbook, export_weekly_revie
 from .llm import LLMAnalyzerError, OpenAIAnalyzerConfig, OpenAIChatAnalyzer
 from .loaders import LoaderError, get_loader
 from .mcp_contract import contract_json
-from .models import InputRecord, utc_now
-from .practice import generate_practice
+from .models import AnalysisSpec, InputRecord, utc_now
+from .practice import complete_practice, start_practice
 from .precheck import PrecheckConfig, Prechecker
-from .review import generate_daily_review
-from .sanitize import content_hash, prepare_input
+from .review import complete_daily_review, prepare_daily_review
+from .sanitize import prepare_input
 from .scheduler import schedule_review
 from .weekly import generate_weekly_review, weekly_stats_json
 
@@ -24,17 +28,17 @@ from .weekly import generate_weekly_review, weekly_stats_json
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    config = AppConfig.from_args(
-        args.db,
-        args.export_dir,
-        args.language_tool_url,
-        args.analyzer,
-        args.openai_base_url,
-        args.openai_model,
-        args.openai_timeout,
-    )
-
     try:
+        config = AppConfig.from_args(
+            args.db,
+            args.export_dir,
+            args.language_tool_url,
+            args.analyzer,
+            args.openai_base_url,
+            args.openai_model,
+            args.openai_timeout,
+            args.timezone,
+        )
         return args.func(args, config)
     except LoaderError as exc:
         print(f"Loader error {exc}", file=sys.stderr)
@@ -42,9 +46,12 @@ def main(argv: list[str] | None = None) -> int:
     except SQLAlchemyError as exc:
         print(f"Database error {exc}", file=sys.stderr)
         return 3
-    except (LLMAnalyzerError, ValueError) as exc:
+    except LLMAnalyzerError as exc:
         print(f"Analyzer error {exc}", file=sys.stderr)
         return 4
+    except ValueError as exc:
+        print(f"Input error {exc}", file=sys.stderr)
+        return 2
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -56,6 +63,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--openai-base-url", default=None, help="OpenAI-compatible API base URL")
     parser.add_argument("--openai-model", default=None, help="OpenAI-compatible chat model")
     parser.add_argument("--openai-timeout", type=float, default=None, help="OpenAI request timeout in seconds")
+    parser.add_argument("--timezone", default=None, help="IANA timezone for local day and week boundaries")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     init_parser = subparsers.add_parser("init", help="Initialize local database")
@@ -73,6 +81,11 @@ def build_parser() -> argparse.ArgumentParser:
     review_parser = subparsers.add_parser("review", help="Print daily review")
     review_parser.add_argument("--date", default=None)
     review_parser.add_argument("--limit", type=int, default=3)
+    review_parser.add_argument(
+        "--complete",
+        action="store_true",
+        help="Mark this exact rendered review as completed and start cooldowns",
+    )
     review_parser.set_defaults(func=cmd_review)
 
     weekly_stats_parser = subparsers.add_parser("weekly-stats", help="Print weekly aggregate stats")
@@ -87,9 +100,20 @@ def build_parser() -> argparse.ArgumentParser:
     weekly_review_parser.set_defaults(func=cmd_weekly_review)
 
     practice_parser = subparsers.add_parser("practice", help="Generate short practice")
-    practice_parser.add_argument("--rounds", type=int, default=4)
-    practice_parser.add_argument("--result", choices=["again", "hard", "good", "easy"], default=None)
+    practice_parser.add_argument("--rounds", type=int, choices=range(3, 6), default=4)
     practice_parser.set_defaults(func=cmd_practice)
+
+    practice_result_parser = subparsers.add_parser(
+        "practice-result",
+        help="Complete one exact practice session and update its review schedule",
+    )
+    practice_result_parser.add_argument("--session-id", type=int, required=True)
+    practice_result_parser.add_argument(
+        "--result",
+        choices=["again", "hard", "good", "easy"],
+        required=True,
+    )
+    practice_result_parser.set_defaults(func=cmd_practice_result)
 
     result_parser = subparsers.add_parser("review-result", help="Record review result")
     result_parser.add_argument("--pattern-id", type=int, required=True)
@@ -114,8 +138,13 @@ def build_parser() -> argparse.ArgumentParser:
     stats_parser = subparsers.add_parser("stats", help="Print database stats")
     stats_parser.set_defaults(func=cmd_stats)
 
-    check_parser = subparsers.add_parser("check-text", help="Check one text and store it as manual input")
+    check_parser = subparsers.add_parser("check-text", help="Check one text and print structured feedback")
     check_parser.add_argument("text")
+    check_parser.add_argument(
+        "--save",
+        action="store_true",
+        help="Store this occurrence in the long-term learning profile",
+    )
     check_parser.set_defaults(func=cmd_check_text)
 
     contract_parser = subparsers.add_parser("mcp-contract", help="Print MCP interface contract")
@@ -145,6 +174,7 @@ def cmd_import(args: argparse.Namespace, config: AppConfig) -> int:
         loader = get_loader(args.loader)
         raw_records = loader.load(Path(args.path))
         imported = 0
+        new_contents = 0
         duplicate = 0
         filtered = 0
         for raw in raw_records:
@@ -152,11 +182,23 @@ def cmd_import(args: argparse.Namespace, config: AppConfig) -> int:
             if not prepared:
                 filtered += 1
                 continue
-            if store.add_input(prepared) is None:
+            result = store.ingest_input(prepared)
+            if not result.occurrence_created:
                 duplicate += 1
             else:
                 imported += 1
-        print(json.dumps({"imported": imported, "duplicate": duplicate, "filtered": filtered}, ensure_ascii=False))
+                new_contents += int(result.content_created)
+        print(
+            json.dumps(
+                {
+                    "imported_occurrences": imported,
+                    "new_contents": new_contents,
+                    "duplicate_sources": duplicate,
+                    "filtered": filtered,
+                },
+                ensure_ascii=False,
+            )
+        )
         return 0
     finally:
         store.close()
@@ -169,17 +211,38 @@ def cmd_analyze(args: argparse.Namespace, config: AppConfig) -> int:
         analyzed = 0
         candidates_count = 0
         events_count = 0
+        observations_count = 0
+        failed = 0
+        spec = analysis_spec(config)
         for input_row in store.pending_inputs(limit=args.limit):
-            issues = prechecker.check(input_row["text"], int(input_row["id"]))
-            candidates_count += store.add_candidates(issues)
-            candidates = store.candidates_for_input(int(input_row["id"]))
-            events = analyze_with_config(config, input_row, candidates)
-            for event in events:
-                store.add_learning_event(event)
-                events_count += 1
-            store.mark_input_analyzed(int(input_row["id"]))
+            input_id = int(input_row["id"])
+            claim = store.claim_analysis(input_id, spec)
+            if not claim.should_execute:
+                continue
+            try:
+                issues = prechecker.check(input_row["text"], input_id)
+                events = analyze_with_config(config, input_row, issues)
+                committed = store.complete_analysis(claim.run_id, input_id, issues, events)
+            except Exception as exc:
+                store.fail_analysis(claim.run_id, str(exc))
+                failed += 1
+                raise
+            candidates_count += committed.candidate_count
+            events_count += committed.event_count
+            observations_count += committed.observation_count
             analyzed += 1
-        print(json.dumps({"analyzed": analyzed, "candidate_issues": candidates_count, "learning_events": events_count}, ensure_ascii=False))
+        print(
+            json.dumps(
+                {
+                    "analyzed_contents": analyzed,
+                    "failed": failed,
+                    "candidate_issues": candidates_count,
+                    "learning_events": events_count,
+                    "learning_observations": observations_count,
+                },
+                ensure_ascii=False,
+            )
+        )
         return 0
     finally:
         store.close()
@@ -208,7 +271,30 @@ def analyze_with_config(config: AppConfig, input_row: object, candidates: list[o
 def cmd_review(args: argparse.Namespace, config: AppConfig) -> int:
     store = open_store(config)
     try:
-        print(generate_daily_review(store, day=args.date, limit=args.limit, cooldown_days=config.review_cooldown_days))
+        draft = prepare_daily_review(
+            store,
+            day=args.date,
+            limit=args.limit,
+            timezone=config.timezone,
+        )
+        print(draft.markdown)
+        if args.complete:
+            completion = complete_daily_review(
+                store,
+                draft,
+                cooldown_days=config.review_cooldown_days,
+            )
+            print(
+                json.dumps(
+                    {
+                        "completed": True,
+                        "pattern_ids": completion.pattern_ids,
+                        "observation_ids": completion.event_ids,
+                        "cooldown_until": completion.cooldown_until,
+                    },
+                    ensure_ascii=False,
+                )
+            )
         return 0
     finally:
         store.close()
@@ -217,7 +303,14 @@ def cmd_review(args: argparse.Namespace, config: AppConfig) -> int:
 def cmd_weekly_stats(args: argparse.Namespace, config: AppConfig) -> int:
     store = open_store(config)
     try:
-        print(weekly_stats_json(store, week=args.week, limit=args.limit))
+        print(
+            weekly_stats_json(
+                store,
+                week=args.week,
+                limit=args.limit,
+                timezone=config.timezone,
+            )
+        )
         return 0
     finally:
         store.close()
@@ -232,6 +325,7 @@ def cmd_weekly_review(args: argparse.Namespace, config: AppConfig) -> int:
                 week=args.week,
                 limit=args.limit,
                 openai_config=weekly_openai_config(args.renderer, config),
+                timezone=config.timezone,
             )
         )
         return 0
@@ -262,12 +356,31 @@ def weekly_openai_config(renderer: str, config: AppConfig) -> OpenAIAnalyzerConf
 def cmd_practice(args: argparse.Namespace, config: AppConfig) -> int:
     store = open_store(config)
     try:
-        pattern_id, prompt = generate_practice(store, rounds=args.rounds)
-        print(prompt)
-        if pattern_id and args.result:
-            record_review_result(store, pattern_id, args.result)
-            store.record_latest_practice_result(pattern_id, args.result)
-            print(f"Recorded result {args.result} for pattern {pattern_id}")
+        started = start_practice(store, rounds=args.rounds)
+        if started.available:
+            print(f"Practice session: {started.session_id}")
+            print(f"Pattern: {started.pattern_id}")
+            print("")
+        print(started.prompt)
+        return 0
+    finally:
+        store.close()
+
+
+def cmd_practice_result(args: argparse.Namespace, config: AppConfig) -> int:
+    store = open_store(config)
+    try:
+        completion = complete_practice(store, args.session_id, args.result)
+        print(
+            json.dumps(
+                {
+                    "session_id": completion.session_id,
+                    "pattern_id": completion.pattern_id,
+                    "result": completion.result,
+                },
+                ensure_ascii=False,
+            )
+        )
         return 0
     finally:
         store.close()
@@ -287,14 +400,20 @@ def record_review_result(store: Store, pattern_id: int, result: str) -> None:
     row = store.pattern_with_review_state(pattern_id)
     if not row:
         raise ValueError(f"Pattern not found: {pattern_id}")
-    next_due, stability, difficulty = schedule_review(row, result)
-    store.record_review("pattern", pattern_id, result, next_due, stability, difficulty)
+    update = schedule_review(row, result)
+    store.record_review("pattern", pattern_id, result, update)
 
 
 def cmd_export_daily(args: argparse.Namespace, config: AppConfig) -> int:
     store = open_store(config)
     try:
-        path = export_daily_review(store, config.export_dir, day=args.date, limit=args.limit)
+        path = export_daily_review(
+            store,
+            config.export_dir,
+            day=args.date,
+            limit=args.limit,
+            timezone=config.timezone,
+        )
         print(f"Exported {path}")
         return 0
     finally:
@@ -310,6 +429,7 @@ def cmd_export_weekly(args: argparse.Namespace, config: AppConfig) -> int:
             week=args.week,
             limit=args.limit,
             openai_config=weekly_openai_config(args.renderer, config),
+            timezone=config.timezone,
         )
         print(f"Exported {path}")
         return 0
@@ -337,36 +457,127 @@ def cmd_stats(args: argparse.Namespace, config: AppConfig) -> int:
 
 
 def cmd_check_text(args: argparse.Namespace, config: AppConfig) -> int:
+    raw = InputRecord(
+        source_type="manual",
+        source_id=str(uuid.uuid4()),
+        source_path="<manual>",
+        created_at=utc_now(),
+        session_id="manual",
+        text=args.text,
+        context_tags=["manual"],
+    )
+    prepared = prepare_input(raw)
+    if not prepared:
+        print(
+            json.dumps(
+                {
+                    "stored": False,
+                    "reason": "text is empty, generated, or not English-dominant",
+                },
+                ensure_ascii=False,
+            )
+        )
+        return 1
+
+    prechecker = Prechecker(PrecheckConfig(language_tool_url=config.language_tool_url))
+    if not args.save:
+        input_row = {
+            "id": 0,
+            "source_type": prepared.source_type,
+            "source_id": prepared.source_id,
+            "source_path": prepared.source_path,
+            "session_id": prepared.session_id,
+            "text": prepared.text,
+        }
+        issues = prechecker.check(prepared.text, 0)
+        events = analyze_with_config(config, input_row, issues)
+        print(
+            json.dumps(
+                {
+                    "stored": False,
+                    "candidates": [jsonable(issue) for issue in issues],
+                    "events": [jsonable(event) for event in events],
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 0
+
     store = open_store(config)
     try:
-        raw = InputRecord(
-            source_type="manual",
-            source_id=content_hash(args.text),
-            source_path="<manual>",
-            created_at=utc_now(),
-            session_id="manual",
-            text=args.text,
-            context_tags=["manual"],
+        ingest = store.ingest_input(prepared)
+        row = store.get_input(ingest.content_id)
+        if row is None:
+            raise ValueError(f"Input not found after ingest: {ingest.content_id}")
+        if not row.analyzed:
+            spec = analysis_spec(config)
+            claim = store.claim_analysis(ingest.content_id, spec)
+            if claim.should_execute:
+                try:
+                    issues = prechecker.check(prepared.text, ingest.content_id)
+                    events = analyze_with_config(config, row, issues)
+                    store.complete_analysis(
+                        claim.run_id,
+                        ingest.content_id,
+                        issues,
+                        events,
+                    )
+                except Exception as exc:
+                    store.fail_analysis(claim.run_id, str(exc))
+                    raise
+        candidates = store.candidates_for_input(ingest.content_id)
+        events = store.learning_events_for_input(ingest.content_id)
+        print(
+            json.dumps(
+                {
+                    "stored": True,
+                    "content_id": ingest.content_id,
+                    "occurrence_id": ingest.occurrence_id,
+                    "content_created": ingest.content_created,
+                    "occurrence_created": ingest.occurrence_created,
+                    "candidates": [jsonable(item) for item in candidates],
+                    "events": [jsonable(item) for item in events],
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
         )
-        prepared = prepare_input(raw)
-        if not prepared:
-            print(json.dumps({"stored": False, "reason": "text is empty, generated, or not English-dominant"}, ensure_ascii=False))
-            return 1
-        input_id = store.add_input(prepared)
-        if input_id is None:
-            print(json.dumps({"stored": False, "reason": "duplicate"}, ensure_ascii=False))
-            return 0
-        row = store.get_input(input_id)
-        prechecker = Prechecker(PrecheckConfig(language_tool_url=config.language_tool_url))
-        issues = prechecker.check(prepared.text, input_id)
-        store.add_candidates(issues)
-        events = analyze_with_config(config, row, store.candidates_for_input(input_id)) if row else []
-        event_ids = [store.add_learning_event(event) for event in events]
-        store.mark_input_analyzed(input_id)
-        print(json.dumps({"stored": True, "input_id": input_id, "event_ids": event_ids}, ensure_ascii=False))
         return 0
     finally:
         store.close()
+
+
+def analysis_spec(config: AppConfig) -> AnalysisSpec:
+    analyzer_version = "local-rules-v2" if config.analyzer == "local" else "openai-chat-v2"
+    model = config.openai_model or ""
+    fingerprint_source = "\x1f".join(
+        (
+            config.analyzer,
+            config.language_tool_url or "",
+            config.openai_base_url if config.analyzer == "openai" else "",
+        )
+    )
+    fingerprint = hashlib.sha256(fingerprint_source.encode("utf-8")).hexdigest()[:24]
+    return AnalysisSpec(
+        analyzer=config.analyzer,
+        analyzer_version=analyzer_version,
+        model=model,
+        prompt_version="2026-07-10",
+        schema_version="learning-event-v2",
+        config_fingerprint=fingerprint,
+    )
+
+
+def jsonable(value: Any) -> Any:
+    if is_dataclass(value) and not isinstance(value, type):
+        return asdict(value)
+    table = getattr(value, "__table__", None)
+    if table is not None:
+        return {column.name: getattr(value, column.key) for column in table.columns}
+    if isinstance(value, dict):
+        return dict(value)
+    return value
 
 
 def cmd_mcp_contract(args: argparse.Namespace, config: AppConfig) -> int:

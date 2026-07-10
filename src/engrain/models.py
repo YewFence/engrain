@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
+
+from .privacy import public_source_summary, public_source_summary_from_stored
 
 
 def utc_now() -> str:
@@ -30,8 +33,14 @@ class InputRecord:
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def source_summary(self) -> str:
-        path = self.source_path or "unknown"
-        return f"{self.source_type}:{self.session_id}:{self.source_id}@{path}"
+        return public_source_summary(self.source_type, self.session_id, self.source_id, self.source_path)
+
+    def source_key(self) -> str:
+        identity_parts = [self.source_type, self.session_id, self.source_id]
+        if not self.session_id and not self.source_id:
+            identity_parts.append(self.source_path)
+        identity = "\x1f".join(identity_parts)
+        return hashlib.sha256(f"engrain-source-key-v2\x1f{identity}".encode("utf-8")).hexdigest()
 
 
 @dataclass(slots=True)
@@ -62,14 +71,19 @@ class LearningEvent:
     output_markdown: bool
     output_anki: bool
     source_summary: str
+    pattern_key: str = ""
     generated_by: str = "local-rule-analyzer"
     ignored: bool = False
     pattern_id: int | None = None
+
+    def __post_init__(self) -> None:
+        self.source_summary = public_source_summary_from_stored(self.source_summary)
 
 
 @dataclass(slots=True)
 class ErrorPattern:
     id: int
+    pattern_key: str
     signature: str
     title: str
     issue_type: str
@@ -91,3 +105,30 @@ class ReviewState:
     last_reviewed_at: str | None = None
     last_result: str | None = None
     lapse_count: int = 0
+    scheduler_name: str = "fsrs-6"
+    fsrs_state: int = 1
+    fsrs_step: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class AnalysisSpec:
+    analyzer: str
+    analyzer_version: str
+    model: str = ""
+    prompt_version: str = "v1"
+    schema_version: str = "v2"
+    config_fingerprint: str = ""
+
+    def run_key(self, input_id: int) -> str:
+        identity = "\x1f".join(
+            (
+                str(input_id),
+                self.analyzer,
+                self.analyzer_version,
+                self.model,
+                self.prompt_version,
+                self.schema_version,
+                self.config_fingerprint,
+            )
+        )
+        return hashlib.sha256(f"engrain-analysis-run-v1\x1f{identity}".encode("utf-8")).hexdigest()

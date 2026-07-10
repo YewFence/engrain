@@ -8,7 +8,7 @@ Engrain 当前提供 MCP 接口契约输出，用来描述后续本地 MCP 服�
 uv run engrain mcp-contract
 ```
 
-输出内容是 JSON，包含服务名称、版本、隐私策略、schema 和工具定义。
+输出内容是 JSON，包含服务名称、版本、隐私策略、schema 和工具定义。根对象声明 JSON Schema Draft 2020-12；每个工具都带有可机读的 `inputSchema` 和 `outputSchema`，可以直接用于参数校验和客户端生成。
 
 ## 隐私策略
 
@@ -23,7 +23,7 @@ uv run engrain mcp-contract
 
 ## Schema
 
-契约声明了四类核心 schema。
+契约声明了四类核心领域 schema，并提供 `$defs` 中可被工具输出引用的严格 JSON Schema。
 
 | Schema | 用途 |
 | --- | --- |
@@ -43,11 +43,30 @@ uv run engrain mcp-contract
 | `check_text` | 检查指定文本 |
 | `check_recent_user_english` | 检查最近一条用户英文 |
 | `recent_error_profile` | 获取近期错误画像 |
-| `daily_review` | 生成日复盘 |
+| `daily_review` | 默认预览日复盘，可显式完成并设置冷却期 |
 | `short_practice` | 生成短陪练 |
+| `complete_practice` | 按 `session_id` 完成一次短陪练并记录 FSRS 结果 |
 | `export_markdown` | 导出 Markdown |
 
-每个工具都包含 request、response、errors 和 privacy 字段。
+每个工具都保留便于阅读的 request、response、errors 和 privacy 字段，同时提供真实的 `inputSchema` / `outputSchema`。Schema 会限制必填字段、枚举值、数值范围和是否允许额外字段，而不只是自然语言描述。
+
+## 状态变更边界
+
+`daily_review` 默认是只读预览。只有请求显式传入 `complete: true` 时，服务实现才应完成这份实际生成的复盘；`cooldown_days` 只在完成时用于设置冷却期。
+
+`short_practice` 只负责创建练习并返回不透明的 `session_id`，不接受 `result`，也不会在创建时猜测练习结果。完成后应调用：
+
+```json
+{
+  "tool": "complete_practice",
+  "arguments": {
+    "session_id": 42,
+    "result": "good"
+  }
+}
+```
+
+这样结果会精确绑定到一次 practice session，并更新该会话关联模式的 FSRS 调度。
 
 ## 当前状态
 
@@ -62,6 +81,7 @@ uv run engrain mcp-contract
 | 来源可追踪 | 返回学习事件时保留来源摘要 |
 | 生成隔离 | Markdown 导出必须带生成标记 |
 | 权限清晰 | 调用方必须显式提供允许读取的路径或数据范围 |
+| 状态显式 | 预览与完成分离，完成复盘或练习必须显式传参并定位具体对象 |
 
 ## 检查契约格式
 

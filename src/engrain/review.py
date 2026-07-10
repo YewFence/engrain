@@ -1,21 +1,146 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
+from typing import Any
 
 from .db import Store
+from .privacy import public_source_summary_from_stored
 from .sanitize import GENERATED_MARKER
+from .time_utils import TimezoneLike, local_day_utc_range, local_today
 
 
-def generate_daily_review(store: Store, day: str | None = None, limit: int = 3, cooldown_days: int = 3) -> str:
-    day = day or datetime.now(UTC).date().isoformat()
-    patterns = store.top_patterns_for_review(day_prefix=day, limit=limit)
-    if not patterns:
-        patterns = store.top_patterns_for_review(day_prefix=None, limit=limit)
+@dataclass(frozen=True, slots=True)
+class DailyReviewItem:
+    """One pattern and the exact occurrence observations selected for review."""
 
+    pattern_id: int
+    observation_ids: tuple[int, ...]
+
+    @property
+    def event_ids(self) -> tuple[int, ...]:
+        """Compatibility alias for callers written before occurrence modeling."""
+
+        return self.observation_ids
+
+
+@dataclass(frozen=True, slots=True)
+class DailyReviewDraft:
+    """A read-only daily review artifact that can later be completed explicitly."""
+
+    day: str
+    items: tuple[DailyReviewItem, ...]
+    markdown: str
+
+    @property
+    def pattern_ids(self) -> tuple[int, ...]:
+        return tuple(item.pattern_id for item in self.items)
+
+
+@dataclass(frozen=True, slots=True)
+class DailyReviewCompletion:
+    """The state changes made when a daily review is explicitly completed."""
+
+    day: str
+    pattern_ids: tuple[int, ...]
+    observation_ids: tuple[int, ...]
+    cooldown_until: str | None
+
+    @property
+    def event_ids(self) -> tuple[int, ...]:
+        return self.observation_ids
+
+
+def prepare_daily_review(
+    store: Store,
+    day: str | None = None,
+    limit: int = 3,
+    timezone: TimezoneLike = None,
+) -> DailyReviewDraft:
+    """Select and render a daily review without changing learning state."""
+
+    review_day = normalize_day(day, timezone=timezone)
+    start_at, end_at = day_bounds(review_day, timezone=timezone)
+    patterns = store.top_patterns_for_review(start_at, end_at, limit=limit)
+    items = tuple(
+        DailyReviewItem(
+            pattern_id=int(pattern["id"]),
+            observation_ids=parse_event_ids(
+                pattern.get("observation_ids", pattern.get("event_ids"))
+            ),
+        )
+        for pattern in patterns
+    )
+    markdown = render_daily_review(store, review_day, patterns, timezone=timezone)
+    return DailyReviewDraft(day=review_day, items=items, markdown=markdown)
+
+
+def generate_daily_review(
+    store: Store,
+    day: str | None = None,
+    limit: int = 3,
+    cooldown_days: int | None = None,
+    timezone: TimezoneLike = None,
+) -> str:
+    """Render a daily review without marking events or starting cooldowns.
+
+    ``cooldown_days`` remains in the signature for callers using the old API. It
+    has no effect here; cooldowns are applied only by :func:`complete_daily_review`.
+    """
+
+    del cooldown_days
+    return prepare_daily_review(
+        store,
+        day=day,
+        limit=limit,
+        timezone=timezone,
+    ).markdown
+
+
+def complete_daily_review(
+    store: Store,
+    draft: DailyReviewDraft,
+    cooldown_days: int = 3,
+) -> DailyReviewCompletion:
+    """Mark exactly one rendered draft as completed and start its cooldowns."""
+
+    if cooldown_days < 0:
+        raise ValueError("cooldown_days must be zero or greater")
+    if not draft.items:
+        return DailyReviewCompletion(
+            day=draft.day,
+            pattern_ids=(),
+            observation_ids=(),
+            cooldown_until=None,
+        )
+
+    cooldown_until = (datetime.now(UTC) + timedelta(days=cooldown_days)).replace(microsecond=0).isoformat()
+    completed_observation_ids = store.complete_daily_review(
+        (
+            (item.pattern_id, item.observation_ids)
+            for item in draft.items
+        ),
+        cooldown_until,
+    )
+
+    return DailyReviewCompletion(
+        day=draft.day,
+        pattern_ids=draft.pattern_ids,
+        observation_ids=completed_observation_ids,
+        cooldown_until=cooldown_until,
+    )
+
+
+def render_daily_review(
+    store: Store,
+    review_day: str,
+    patterns: list[Any],
+    timezone: TimezoneLike = None,
+) -> str:
     generated_at = datetime.now(UTC).replace(microsecond=0).isoformat()
     lines = [
         GENERATED_MARKER,
-        f"# Daily Review {day}",
+        f"# Daily Review {review_day}",
         "",
         f"Generated at {generated_at}",
         "",
@@ -27,8 +152,9 @@ def generate_daily_review(store: Store, day: str | None = None, limit: int = 3, 
         lines.extend(["No learning events are ready for review yet.", ""])
         return "\n".join(lines)
 
+    start_date, end_date = day_bounds(review_day, timezone=timezone)
     for index, pattern in enumerate(patterns, start=1):
-        events = store.events_for_pattern(int(pattern["id"]), limit=2)
+        events = store.events_for_pattern_between(int(pattern["id"]), start_date, end_date, limit=2)
         lines.extend(
             [
                 f"## {index}. {pattern['title']}",
@@ -47,7 +173,7 @@ def generate_daily_review(store: Store, day: str | None = None, limit: int = 3, 
                 [
                     f"- User: {event['original_text']}",
                     f"- Natural: {event['natural_text']}",
-                    f"- Source: {event['source_summary']}",
+                    f"- Source: {public_source_summary_from_stored(event['source_summary'])}",
                     "",
                 ]
             )
@@ -59,11 +185,35 @@ def generate_daily_review(store: Store, day: str | None = None, limit: int = 3, 
                 "",
             ]
         )
-        cooldown_until = (datetime.now(UTC) + timedelta(days=cooldown_days)).replace(microsecond=0).isoformat()
-        store.mark_pattern_events_reviewed(int(pattern["id"]))
-        store.set_pattern_cooldown(int(pattern["id"]), cooldown_until)
 
     return "\n".join(lines)
+
+
+def normalize_day(value: str | None, timezone: TimezoneLike = None) -> str:
+    if value is None:
+        return local_today(timezone).isoformat()
+    try:
+        return date.fromisoformat(value).isoformat()
+    except ValueError as exc:
+        raise ValueError(f"Invalid review date: {value!r}; expected YYYY-MM-DD") from exc
+
+
+def day_bounds(value: str, timezone: TimezoneLike = None) -> tuple[str, str]:
+    start = date.fromisoformat(value)
+    bounds = local_day_utc_range(start, timezone)
+    return bounds.start, bounds.end
+
+
+def parse_event_ids(value: Any) -> tuple[int, ...]:
+    if value is None:
+        return ()
+    if isinstance(value, str):
+        values = value.split(",")
+    elif isinstance(value, (list, tuple, set)):
+        values = value
+    else:
+        values = [value]
+    return tuple(int(item) for item in values if str(item).strip())
 
 
 def practice_suggestion(issue_type: str, rule: str) -> str:

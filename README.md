@@ -19,6 +19,7 @@ Engrain 是一个本地优先的英语学习助手。它会从你日常写的英
 | OpenAI 兼容分析器 | 已支持 |
 | 日复盘与周复盘 | 已支持 |
 | 短陪练与复习结果记录 | 已支持 |
+| 官方 FSRS 6.x 复习调度 | 已支持 |
 | Markdown 导出 | 已支持 |
 | MCP 接口契约输出 | 已支持 |
 
@@ -36,7 +37,16 @@ uv sync
 uv run engrain init
 ```
 
-数据库默认放在 `.engrain/engrain.sqlite3`，导出文件默认放在 `exports/engrain`。
+数据库和导出文件默认放在 XDG 用户数据目录：
+
+```text
+$XDG_DATA_HOME/engrain/engrain.sqlite3
+$XDG_DATA_HOME/engrain/exports
+```
+
+没有设置 `XDG_DATA_HOME` 时，对应 `~/.local/share/engrain/engrain.sqlite3` 和 `~/.local/share/engrain/exports`。因此从不同工作目录运行 Engrain，也会使用同一份默认数据。
+
+在 POSIX 系统上，新建的应用数据目录使用 `0700`，SQLite 数据库和 Markdown 导出文件使用 `0600`，默认只允许当前用户访问。
 
 ## 快速开始
 
@@ -50,21 +60,30 @@ uv run engrain init
 uv run engrain check-text "i has a problem and it works in my local."
 ```
 
+`check-text` 默认只输出候选问题和学习事件，不写入长期学习画像。确认要保存这次真实出现时，显式加上 `--save`：
+
+```bash
+uv run engrain check-text "i has a problem and it works in my local." --save
+```
+
 ### 2. (可选) 切换到 OpenAI 分析器
 
-如果你有 OpenAI 兼容的 API，设置好环境变量后分析器会自动切换：
+如果你有 OpenAI 兼容的 API，先设置凭据和模型，再显式选择 `openai` 分析器：
 
 ```bash
 export OPENAI_API_KEY="..."
 export OPENAI_MODEL="gpt-4.1-mini"
+uv run engrain --analyzer openai check-text "Can you help me to fix this issue in my local?"
+```
+
+也可以通过环境变量持续启用：
+
+```bash
+export ENGRAIN_ANALYZER="openai"
 uv run engrain check-text "Can you help me to fix this issue in my local?"
 ```
 
-也可以显式指定分析器：
-
-```bash
-uv run engrain --analyzer openai check-text "Can you help me to fix this issue in my local?"
-```
+仅设置 `OPENAI_MODEL` 或 `OPENAI_CHAT_MODEL` 不会改变默认分析器；默认始终是离线的 `local`。OpenAI 路径使用官方 Python SDK，以非流式 Chat Completions JSON mode 获取结构化结果，同时保留对 OpenAI-compatible 网关的兼容性。
 
 ### 3. (可选) 接入 LanguageTool
 
@@ -76,7 +95,7 @@ uv run engrain --language-tool-url http://localhost:8081 check-text "i has a pro
 
 ### 4. 从聊天记录导入
 
-`import` 命令从你的 agent 聊天记录里抽取出你写过的英文，做清洗、脱敏、去重后写入待分析队列。它不会调用 AI、不会修改原始文件：
+`import` 命令从你的 agent 聊天记录里抽取出你写过的英文，做清洗和脱敏后写入本地数据库。完全相同、大小写也一致的文本只保留一份待分析内容，但每条不同来源消息对应的真实出现都会单独记录；`i` 和 `I` 会分开分析。来源 identity 优先使用 provider/session/source，所以移动同一份日志不会制造新 occurrence。导入不会调用 AI，也不会修改原始文件：
 
 ```bash
 uv run engrain import --loader codex --path ~/.codex/sessions/2026/5/8
@@ -95,17 +114,18 @@ uv run engrain stats
 
 ### 6. 日复盘
 
-`review` 会挑出当天最值得关注的 2~3 个错误模式，打印 Markdown 复盘报告，同时把相关事件标记为已复盘并进入 3 天冷却期：
+`review` 会按系统 IANA 本地时区挑出当天最值得关注的 2~3 个错误模式并打印 Markdown 复盘报告。默认只是预览；确认完成后再显式更新状态并进入 3 天冷却期：
 
 ```bash
 uv run engrain review
+uv run engrain review --complete
 ```
 
 如果只想导出文件不修改状态，用 `export-daily`。
 
 ### 7. 周复盘
 
-周复盘帮你回顾一周的重点模式、改善情况和复习薄弱项：
+周复盘按同一本地时区回顾周一到周日的重点模式、改善情况和复习薄弱项：
 
 ```bash
 uv run engrain weekly-review
@@ -113,11 +133,11 @@ uv run engrain weekly-review
 
 ### 8. 短陪练
 
-`practice` 会挑一个需要复习的错误模式，生成 3~5 轮练习。练完后用 `review-result` 或 `practice --result` 记录结果，系统会自动更新下次复习时间：
+`practice` 只会从 `trigger_count > 0` 的 active pattern 中挑选需要复习的目标，创建带 `session_id` 的 3~5 轮练习。练完后用 `practice-result` 精确完成这一次会话，系统会自动更新下次复习时间：
 
 ```bash
 uv run engrain practice
-uv run engrain practice --rounds 4 --result good
+uv run engrain practice-result --session-id 42 --result good
 ```
 
 ### 9. 导出文件
@@ -137,13 +157,16 @@ uv run engrain export-handbook
 | `engrain import --loader opencode --path PATH` | 从 OpenCode 导入用户英文 |
 | `engrain import --loader claude-code --path PATH` | 从 Claude Code 导入用户英文 |
 | `engrain analyze --limit 100` | 分析待处理文本，生成学习事件 |
-| `engrain check-text TEXT` | 手动输入一段英文并分析 |
-| `engrain review --date YYYY-MM-DD` | 生成日复盘 |
+| `engrain check-text TEXT` | 临时分析一段英文，不保存 |
+| `engrain check-text TEXT --save` | 分析并保存这次真实出现 |
+| `engrain review --date YYYY-MM-DD` | 预览日复盘，不修改状态 |
+| `engrain review --date YYYY-MM-DD --complete` | 完成日复盘并进入冷却期 |
 | `engrain weekly-stats --week YYYY-MM-DD` | 输出周统计 JSON |
 | `engrain weekly-review --week YYYY-MM-DD` | 生成周复盘 |
 | `engrain practice --rounds 4` | 生成一次短陪练 |
+| `engrain practice-result --session-id ID --result good` | 完成指定短陪练会话 |
 | `engrain review-result --pattern-id ID --result good` | 记录复习结果 |
-| `engrain export-daily` | 导出日复盘 Markdown |
+| `engrain export-daily` | 纯读取地导出日复盘 Markdown |
 | `engrain export-weekly` | 导出周复盘 Markdown |
 | `engrain export-handbook` | 导出个人表达手册 |
 | `engrain stats` | 查看数据库统计 |
@@ -152,14 +175,14 @@ uv run engrain export-handbook
 所有命令都可以加全局参数来覆盖默认配置：
 
 ```bash
-uv run engrain --db ./data/english.sqlite3 --export-dir ./notes review
+uv run engrain --db ./data/english.sqlite3 --export-dir ./notes --timezone Asia/Shanghai review
 ```
 
 ## 分析器配置
 
-不配置 OpenAI 的话，默认用本地规则分析器，不需要联网。
+默认用本地规则分析器，不需要联网。即使环境里已经有 `OPENAI_MODEL`，也不会自动发送请求。
 
-想用 OpenAI 兼容接口时，设置环境变量即可：
+想用 OpenAI 兼容接口时，设置凭据后还要显式选择分析器：
 
 ```bash
 export OPENAI_API_KEY="..."
@@ -176,6 +199,11 @@ uv run engrain --analyzer openai analyze
 | `OPENAI_CHAT_MODEL` | `OPENAI_MODEL` 的别名，二选一 |
 | `OPENAI_BASE_URL` | 接口地址，默认 `https://api.openai.com/v1` |
 | `ENGRAIN_ANALYZER` | 分析器类型：`local` 或 `openai` |
+| `ENGRAIN_DB` | SQLite 数据库路径 |
+| `ENGRAIN_EXPORT_DIR` | Markdown 导出目录 |
+| `ENGRAIN_LANGUAGE_TOOL_URL` | LanguageTool 服务地址 |
+| `ENGRAIN_REVIEW_COOLDOWN_DAYS` | 日复盘冷却天数，默认 `3` |
+| `ENGRAIN_TIMEZONE` | 日/周边界使用的 IANA 时区，默认自动检测系统时区 |
 
 也可以用命令行参数：
 
@@ -195,9 +223,9 @@ LanguageTool 的结果只作为候选问题进入分析链，最终是否成为�
 
 ## 数据与隐私
 
-项目默认一切数据都留在本地——数据库、导出文件、复习状态都在当前工作目录下。
+项目默认一切数据都留在本地——数据库、导出文件和复习状态位于 XDG 用户数据目录，不依赖当前工作目录。POSIX 下数据库与导出文件会收紧到 `0600`，新建应用目录为 `0700`。只有显式启用 OpenAI 分析器或 OpenAI 周复盘渲染器时，才会发出模型请求。
 
-导入时，系统提示、开发者提示、工具消息、模型回复和带生成标记的 Markdown 都会被跳过，只保留你自己写的、以英文为主的内容。分析前还会对邮箱、网址、密钥、令牌和本地路径做脱敏。
+导入时，系统提示、开发者提示、工具消息、模型回复和带生成标记的 Markdown 都会被跳过，只保留你自己写的、以英文为主的内容。分析前还会对邮箱、网址、密钥、令牌和本地路径做脱敏。来源路径仅留在本地 occurrence 记录中用于追溯；学习事件、OpenAI 请求和 Markdown 导出使用 `provider#短指纹` 形式的公开来源摘要。
 
 所有导出的 Markdown 都包含生成标记：
 

@@ -27,7 +27,7 @@ uv sync
 uv run engrain init
 ```
 
-数据库会建在 `.engrain/engrain.sqlite3`。如果数据库已存在，这个命令会执行迁移，保持 schema 最新。
+数据库会建在 `$XDG_DATA_HOME/engrain/engrain.sqlite3`；没有设置 `XDG_DATA_HOME` 时使用 `~/.local/share/engrain/engrain.sqlite3`。如果数据库已存在，这个命令会执行迁移，保持 schema 最新。
 
 ## 第三步：选分析器
 
@@ -39,25 +39,32 @@ uv run engrain init
 uv run engrain check-text "i has a problem and it works in my local."
 ```
 
-这条命令会把手动输入的英文写入数据库，完成脱敏和分析，然后输出结果。
+这条命令会在内存中完成脱敏和分析，输出候选问题与学习事件，但不会写入长期学习画像。确认这句话是一次要纳入统计和复习的真实出现时，再显式保存：
+
+```bash
+uv run engrain check-text "i has a problem and it works in my local." --save
+```
 
 ### 想用 OpenAI 的话
 
-设置好 API key 和模型名，分析器会自动切换到 `openai`：
+设置好 API key 和模型名后，还要显式选择 `openai` 分析器：
 
 ```bash
 export OPENAI_API_KEY="..."
 export OPENAI_MODEL="gpt-4.1-mini"
-uv run engrain check-text "Can you help me to fix this issue in my local?"
-```
-
-也可以显式指定，全局参数要写在子命令前面：
-
-```bash
 uv run engrain --analyzer openai check-text "Can you help me to fix this issue in my local?"
 ```
 
-OpenAI 分析器只会发送脱敏后的用户文本和来源摘要，不会上传完整的聊天历史。
+也可以通过 `ENGRAIN_ANALYZER` 持续启用：
+
+```bash
+export ENGRAIN_ANALYZER="openai"
+uv run engrain check-text "Can you help me to fix this issue in my local?"
+```
+
+仅设置模型变量不会自动联网，默认分析器仍然是 `local`。OpenAI 分析器使用官方 Python SDK，以非流式 Chat Completions JSON mode 获取结果。
+
+OpenAI 分析器只会发送脱敏后的用户文本、候选问题和 `provider#短指纹` 形式的公开来源摘要，不会上传完整聊天历史或本地文件路径。
 
 ## (可选) 接入 LanguageTool
 
@@ -75,7 +82,7 @@ uv run engrain --language-tool-url http://localhost:8081 analyze
 
 ## 第四步：从聊天记录导入
 
-试试从你日常用的 agent 里导入一些真实的英文。`import` 命令会抽取你写的英文、清洗脱敏、去重，写入待分析队列。它不会调用 AI、不会修改原始文件：
+试试从你日常用的 agent 里导入一些真实的英文。`import` 命令会抽取你写的英文并清洗脱敏：相同文本复用一份待分析内容，每个不同来源的真实出现仍单独记录。它不会调用 AI、不会修改原始文件：
 
 ```bash
 uv run engrain import --loader codex --path ./samples
@@ -127,7 +134,7 @@ uv run engrain analyze
 uv run engrain stats
 ```
 
-会显示输入总数、待分析数、候选问题数、学习事件数和错误模式数。
+会显示唯一内容数、真实来源出现数、待分析内容数、候选问题数、学习事件数、学习 observation 数和错误模式数。
 
 ## 第六步：日复盘
 
@@ -135,7 +142,13 @@ uv run engrain stats
 uv run engrain review
 ```
 
-`review` 会挑出当天优先级最高的 2~3 个错误模式，生成 Markdown 复盘报告（含原句、自然表达、来源摘要和练习建议），同时把相关事件标记为已复盘并进入 3 天冷却期。
+`review` 会挑出当天优先级最高的 2~3 个错误模式，生成 Markdown 复盘报告（含原句、自然表达、来源摘要和练习建议）。默认只是预览，不会修改学习状态。
+
+确认自己已经完成这份复盘后，再显式更新状态并进入 3 天冷却期：
+
+```bash
+uv run engrain review --complete
+```
 
 只想导出文件、不改数据库状态的话，用 `export-daily`：
 
@@ -149,17 +162,15 @@ uv run engrain export-daily
 uv run engrain practice --rounds 4
 ```
 
-短陪练会挑一个最值得练习的错误模式，生成 3~5 轮练习。练完后记录结果，系统会自动更新下次复习时间：
+短陪练会挑一个最值得练习的错误模式，生成 3~5 轮练习，并输出这次练习的 `session_id` 和 `pattern_id`。练完后用 `session_id` 记录结果，系统会准确更新这一次会话和下次复习时间：
 
 ```bash
-uv run engrain review-result --pattern-id 1 --result good
+uv run engrain practice-result --session-id 42 --result good
 ```
 
-也可以在生成陪练时直接记录：
+下次复习时间由官方 `fsrs` 6.x 调度器根据 `again`、`hard`、`good` 或 `easy` 计算；模式优先级只影响选题顺序，不会污染 FSRS 记忆状态。
 
-```bash
-uv run engrain practice --rounds 4 --result good
-```
+如果没有启动短陪练，只是完成了一次独立复习，仍可以使用 `review-result --pattern-id 1 --result good`。
 
 ## 第八步：导出文件
 
@@ -169,7 +180,7 @@ uv run engrain export-weekly
 uv run engrain export-handbook
 ```
 
-导出目录默认是 `exports/engrain`。所有导出的文件都带有 `<!-- engrain:generated -->` 标记，下次导入时会被自动跳过。
+导出目录默认是 `$XDG_DATA_HOME/engrain/exports`；没有设置 XDG 时是 `~/.local/share/engrain/exports`。所有导出的文件都带有 `<!-- engrain:generated -->` 标记，下次导入时会被自动跳过。
 
 ## 接下来
 

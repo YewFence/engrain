@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import json
-import urllib.error
-import urllib.request
 from dataclasses import dataclass
 from typing import Any
 
+from openai import APIError, OpenAI
+
 from .models import CandidateIssue, LearningEvent
+from .pattern_keys import resolved_pattern_key
+from .privacy import public_source_summary_for_input, sanitize_outbound_payload
 
 
 class LLMAnalyzerError(RuntimeError):
@@ -38,10 +40,17 @@ class OpenAIChatAnalyzer:
     def _request_payload(self, input_row: Any, candidate_rows: list[Any]) -> dict[str, Any]:
         text = input_row["text"]
         source_summary = source_summary_for_input(input_row)
-        return {
+        request_data = sanitize_outbound_payload(
+            {
+                "sanitized_user_text": text,
+                "source_summary": source_summary,
+                "candidate_issues": [candidate_payload(row) for row in candidate_rows],
+            }
+        )
+        payload = {
             "model": self.config.model,
             "temperature": 0.2,
-            "stream": True,
+            "stream": False,
             "response_format": {"type": "json_object"},
             "messages": [
                 {
@@ -50,65 +59,55 @@ class OpenAIChatAnalyzer:
                 },
                 {
                     "role": "user",
-                    "content": json.dumps(
-                        {
-                            "sanitized_user_text": text,
-                            "source_summary": source_summary,
-                            "candidate_issues": [candidate_payload(row) for row in candidate_rows],
-                        },
-                        ensure_ascii=False,
-                    ),
+                    "content": json.dumps(request_data, ensure_ascii=False),
                 },
             ],
         }
+        return sanitize_outbound_payload(payload)
 
 
 def post_openai_chat_completions(config: OpenAIAnalyzerConfig, payload: dict[str, Any]) -> dict[str, Any]:
+    payload = sanitize_outbound_payload(payload)
     if payload.get("stream"):
         return stream_openai_chat_completions(config, payload)
-    url = config.base_url.rstrip("/") + "/chat/completions"
-    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    request = urllib.request.Request(
-        url,
-        data=body,
-        method="POST",
-        headers={
-            "Authorization": f"Bearer {config.api_key}",
-            "Content-Type": "application/json",
-        },
-    )
     try:
-        with urllib.request.urlopen(request, timeout=config.timeout_seconds) as response:
-            return json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")
-        raise LLMAnalyzerError(f"OpenAI analyzer HTTP {exc.code}: {detail}") from exc
-    except (OSError, json.JSONDecodeError) as exc:
+        with OpenAI(
+            api_key=config.api_key,
+            base_url=config.base_url,
+            timeout=config.timeout_seconds,
+        ) as client:
+            response = client.chat.completions.create(**payload)
+            return response.model_dump(mode="json", exclude_none=True)
+    except APIError as exc:
         raise LLMAnalyzerError(f"OpenAI analyzer request failed: {exc}") from exc
 
 
 def stream_openai_chat_completions(config: OpenAIAnalyzerConfig, payload: dict[str, Any]) -> dict[str, Any]:
-    url = config.base_url.rstrip("/") + "/chat/completions"
-    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    request = urllib.request.Request(
-        url,
-        data=body,
-        method="POST",
-        headers={
-            "Authorization": f"Bearer {config.api_key}",
-            "Content-Type": "application/json",
-            "Accept": "text/event-stream",
-        },
-    )
+    payload = sanitize_outbound_payload(payload)
+    payload["stream"] = True
+    chunks: list[str] = []
+    finish_reason: str | None = None
     try:
-        with urllib.request.urlopen(request, timeout=config.timeout_seconds) as response:
-            content = message_content_from_sse_lines(iter(response))
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")
-        raise LLMAnalyzerError(f"OpenAI analyzer HTTP {exc.code}: {detail}") from exc
-    except (OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
+        with OpenAI(
+            api_key=config.api_key,
+            base_url=config.base_url,
+            timeout=config.timeout_seconds,
+        ) as client:
+            stream = client.chat.completions.create(**payload)
+            for chunk in stream:
+                if not chunk.choices:
+                    continue
+                choice = chunk.choices[0]
+                if choice.finish_reason is not None:
+                    finish_reason = choice.finish_reason
+                if choice.delta.content:
+                    chunks.append(choice.delta.content)
+    except APIError as exc:
         raise LLMAnalyzerError(f"OpenAI analyzer request failed: {exc}") from exc
 
+    if finish_reason not in {None, "stop"}:
+        raise LLMAnalyzerError(f"OpenAI analyzer stream finished with {finish_reason}")
+    content = "".join(chunks)
     if not content.strip():
         raise LLMAnalyzerError("OpenAI analyzer streamed no message content")
     return {"choices": [{"message": {"content": content}}]}
@@ -193,7 +192,7 @@ def parse_json_object(content: str) -> dict[str, Any]:
 
 def events_from_payload(input_row: Any, items: list[Any]) -> list[LearningEvent]:
     events: list[LearningEvent] = []
-    seen_rules: set[str] = set()
+    seen_pattern_keys: set[str] = set()
     source_summary = source_summary_for_input(input_row)
     original_text = input_row["text"]
     for item in items:
@@ -202,10 +201,10 @@ def events_from_payload(input_row: Any, items: list[Any]) -> list[LearningEvent]
         event = event_from_payload_item(int(input_row["id"]), original_text, source_summary, item)
         if not event or event.ignored:
             continue
-        signature = event.reusable_rule.lower().strip()
-        if signature in seen_rules:
+        identity = event.pattern_key or event.reusable_rule.casefold().strip()
+        if identity in seen_pattern_keys:
             continue
-        seen_rules.add(signature)
+        seen_pattern_keys.add(identity)
         events.append(event)
     return events
 
@@ -225,7 +224,9 @@ def event_from_payload_item(
 
     return LearningEvent(
         input_id=input_id,
-        original_text=clean_string(item.get("original_text")) or original_text,
+        # The source text is an application-owned fact, not model output. A
+        # compatible gateway must not be able to rewrite provenance.
+        original_text=original_text,
         natural_text=clean_string(item.get("natural_text")) or original_text,
         issue_type=issue_type,
         explanation=explanation or "The model marked this item as low-value.",
@@ -237,38 +238,52 @@ def event_from_payload_item(
         output_markdown=bool(item.get("output_markdown", not ignored)),
         output_anki=bool(item.get("output_anki", False)),
         source_summary=source_summary,
+        pattern_key=resolved_pattern_key(
+            item.get("pattern_key"),
+            issue_type,
+            reusable_rule,
+            candidate_rule_id=item.get("candidate_rule_id"),
+            candidate_source=item.get("candidate_source"),
+        ),
         generated_by="openai-chat-completions",
         ignored=ignored,
     )
 
 
 def candidate_payload(row: Any) -> dict[str, Any]:
-    replacements = row["replacements"]
+    replacements = field_value(row, "replacements", [])
     if isinstance(replacements, str):
         try:
             replacements = json.loads(replacements)
         except json.JSONDecodeError:
             replacements = []
-    raw_payload = row["raw_payload"]
+    raw_payload = field_value(row, "raw_payload", {})
     if isinstance(raw_payload, str):
         try:
             raw_payload = json.loads(raw_payload)
         except json.JSONDecodeError:
             raw_payload = {}
     return {
-        "rule_id": row["rule_id"],
-        "category": row["category"],
-        "message": row["message"],
-        "offset": row["offset"],
-        "length": row["length"],
+        "rule_id": field_value(row, "rule_id"),
+        "category": field_value(row, "category"),
+        "message": field_value(row, "message"),
+        "offset": field_value(row, "offset"),
+        "length": field_value(row, "length"),
         "replacements": replacements if isinstance(replacements, list) else [],
-        "confidence": row["confidence"],
+        "confidence": field_value(row, "confidence"),
         "raw_payload": raw_payload if isinstance(raw_payload, dict) else {},
     }
 
 
+def field_value(row: Any, name: str, default: Any = None) -> Any:
+    try:
+        return row[name]
+    except (KeyError, TypeError):
+        return getattr(row, name, default)
+
+
 def source_summary_for_input(input_row: Any) -> str:
-    return f"{input_row['source_type']}:{input_row['session_id']}:{input_row['source_id']}@{input_row['source_path']}"
+    return public_source_summary_for_input(input_row)
 
 
 def system_prompt() -> str:
@@ -276,8 +291,9 @@ def system_prompt() -> str:
         "You are a local-first English writing coach. Analyze only the sanitized text provided by the user. "
         "Use candidate issues as signals, not as final truth. Return compact JSON only. "
         "The JSON object must be {\"events\":[...]}. Each event must include original_text, natural_text, "
-        "issue_type, explanation, reusable_rule, similar_expressions, practice_type, severity, review_priority, "
+        "issue_type, explanation, reusable_rule, pattern_key, similar_expressions, practice_type, severity, review_priority, "
         "output_markdown, output_anki, and ignored. Keep only high-value, reusable issues. "
+        "Use a candidate-derived stable pattern_key when possible; otherwise use a concise lowercase namespaced key. "
         "Mark low-value or false-positive issues as ignored true."
     )
 

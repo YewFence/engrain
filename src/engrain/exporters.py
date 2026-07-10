@@ -5,17 +5,37 @@ from pathlib import Path
 
 from .db import Store
 from .llm import OpenAIAnalyzerConfig
-from .review import generate_daily_review, practice_suggestion
+from .privacy import (
+    ensure_private_directory,
+    public_source_summary_from_stored,
+    sanitize_public_text,
+    write_private_text,
+)
+from .review import generate_daily_review, normalize_day, practice_suggestion
 from .sanitize import GENERATED_MARKER
+from .time_utils import TimezoneLike
 from .weekly import generate_weekly_review, week_window
 
 
-def export_daily_review(store: Store, export_dir: Path, day: str | None = None, limit: int = 3) -> Path:
-    export_dir.mkdir(parents=True, exist_ok=True)
-    day = day or datetime.now(UTC).date().isoformat()
-    content = generate_daily_review(store, day=day, limit=limit)
-    path = export_dir / f"daily-review-{day}.md"
-    path.write_text(content, encoding="utf-8")
+def export_daily_review(
+    store: Store,
+    export_dir: Path,
+    day: str | None = None,
+    limit: int = 3,
+    timezone: TimezoneLike = None,
+) -> Path:
+    """Export a read-only daily review without advancing review state."""
+
+    ensure_private_directory(export_dir)
+    review_day = normalize_day(day, timezone=timezone)
+    content = generate_daily_review(
+        store,
+        day=review_day,
+        limit=limit,
+        timezone=timezone,
+    )
+    path = export_dir / f"daily-review-{review_day}.md"
+    write_private_text(path, sanitize_public_text(content))
     return path
 
 
@@ -25,17 +45,24 @@ def export_weekly_review(
     week: str | None = None,
     limit: int = 5,
     openai_config: OpenAIAnalyzerConfig | None = None,
+    timezone: TimezoneLike = None,
 ) -> Path:
-    export_dir.mkdir(parents=True, exist_ok=True)
-    window = week_window(week)
-    content = generate_weekly_review(store, week=window.start.isoformat(), limit=limit, openai_config=openai_config)
+    ensure_private_directory(export_dir)
+    window = week_window(week, timezone=timezone)
+    content = generate_weekly_review(
+        store,
+        week=window.start.isoformat(),
+        limit=limit,
+        openai_config=openai_config,
+        timezone=timezone,
+    )
     path = export_dir / f"weekly-review-{window.start.isoformat()}.md"
-    path.write_text(content, encoding="utf-8")
+    write_private_text(path, sanitize_public_text(content))
     return path
 
 
 def export_handbook(store: Store, export_dir: Path, limit: int = 100) -> Path:
-    export_dir.mkdir(parents=True, exist_ok=True)
+    ensure_private_directory(export_dir)
     generated_at = datetime.now(UTC).replace(microsecond=0).isoformat()
     lines = [
         GENERATED_MARKER,
@@ -68,10 +95,10 @@ def export_handbook(store: Store, export_dir: Path, limit: int = 100) -> Path:
                 [
                     f"User example: {event['original_text']}",
                     f"Natural version: {event['natural_text']}",
-                    f"Source: {event['source_summary']}",
+                    f"Source: {public_source_summary_from_stored(event['source_summary'])}",
                     "",
                 ]
             )
     path = export_dir / "personal-expression-handbook.md"
-    path.write_text("\n".join(lines), encoding="utf-8")
+    write_private_text(path, sanitize_public_text("\n".join(lines)))
     return path

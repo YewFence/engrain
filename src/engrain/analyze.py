@@ -5,24 +5,27 @@ import re
 from typing import Any
 
 from .models import LearningEvent
+from .pattern_keys import candidate_pattern_key
+from .privacy import public_source_summary_for_input
 
 
 def analyze_input(input_row: Any, candidate_rows: list[Any]) -> list[LearningEvent]:
     text = input_row["text"]
-    source_summary = f"{input_row['source_type']}:{input_row['session_id']}:{input_row['source_id']}@{input_row['source_path']}"
+    source_summary = public_source_summary_for_input(input_row)
     candidates = [candidate_from_row(row) for row in candidate_rows]
     events: list[LearningEvent] = []
-    seen_rules: set[str] = set()
+    seen_pattern_keys: set[str] = set()
 
     for candidate in candidates:
         event = event_from_candidate(int(input_row["id"]), text, candidate, source_summary)
-        if event and event.reusable_rule not in seen_rules:
-            seen_rules.add(event.reusable_rule)
+        if event and event.pattern_key not in seen_pattern_keys:
+            seen_pattern_keys.add(event.pattern_key)
             events.append(event)
 
     for rule in naturalness_rules():
-        if re.search(rule["pattern"], text, flags=re.IGNORECASE) and rule["reusable_rule"] not in seen_rules:
-            seen_rules.add(rule["reusable_rule"])
+        pattern_key = f"engrain:{rule['rule_id'].casefold().replace('_', '-')}"
+        if re.search(rule["pattern"], text, flags=re.IGNORECASE) and pattern_key not in seen_pattern_keys:
+            seen_pattern_keys.add(pattern_key)
             events.append(
                 LearningEvent(
                     input_id=int(input_row["id"]),
@@ -38,6 +41,7 @@ def analyze_input(input_row: Any, candidate_rows: list[Any]) -> list[LearningEve
                     output_markdown=True,
                     output_anki=rule["priority"] >= 4,
                     source_summary=source_summary,
+                    pattern_key=pattern_key,
                 )
             )
 
@@ -45,18 +49,32 @@ def analyze_input(input_row: Any, candidate_rows: list[Any]) -> list[LearningEve
 
 
 def candidate_from_row(row: Any) -> dict[str, object]:
-    replacements = row["replacements"]
+    replacements = field_value(row, "replacements")
     if isinstance(replacements, str):
         replacements = json.loads(replacements)
+    raw_payload = field_value(row, "raw_payload", {})
+    if isinstance(raw_payload, str):
+        try:
+            raw_payload = json.loads(raw_payload)
+        except json.JSONDecodeError:
+            raw_payload = {}
     return {
-        "rule_id": row["rule_id"],
-        "category": row["category"],
-        "message": row["message"],
-        "offset": row["offset"],
-        "length": row["length"],
+        "rule_id": field_value(row, "rule_id"),
+        "category": field_value(row, "category"),
+        "message": field_value(row, "message"),
+        "offset": field_value(row, "offset"),
+        "length": field_value(row, "length"),
         "replacements": replacements,
-        "confidence": row["confidence"],
+        "confidence": field_value(row, "confidence"),
+        "raw_payload": raw_payload if isinstance(raw_payload, dict) else {},
     }
+
+
+def field_value(row: Any, name: str, default: Any = None) -> Any:
+    try:
+        return row[name]
+    except (KeyError, TypeError):
+        return getattr(row, name, default)
 
 
 def event_from_candidate(input_id: int, text: str, candidate: dict[str, object], source_summary: str) -> LearningEvent | None:
@@ -94,6 +112,7 @@ def event_from_candidate(input_id: int, text: str, candidate: dict[str, object],
         output_markdown=True,
         output_anki=float(catalog["priority"]) >= 4,
         source_summary=source_summary,
+        pattern_key=candidate_pattern_key(rule_id, candidate.get("raw_payload")),
     )
 
 
@@ -210,6 +229,7 @@ def candidate_catalog() -> dict[str, dict[str, object]]:
 def naturalness_rules() -> list[dict[str, object]]:
     return [
         {
+            "rule_id": "TONE_HELP_BARE_VERB",
             "pattern": r"\bCan you help me to\b",
             "natural": lambda text: re.sub(r"\bCan you help me to\b", "Could you help me", text, flags=re.IGNORECASE),
             "issue_type": "tone",
@@ -221,6 +241,7 @@ def naturalness_rules() -> list[dict[str, object]]:
             "priority": 3.4,
         },
         {
+            "rule_id": "TONE_LIKE_TO_UNDERSTAND",
             "pattern": r"\bI want to know\b",
             "natural": lambda text: re.sub(r"\bI want to know\b", "I'd like to understand", text, flags=re.IGNORECASE),
             "issue_type": "tone",

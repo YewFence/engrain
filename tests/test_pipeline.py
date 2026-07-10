@@ -13,14 +13,15 @@ from engrain.llm import (
     LLMAnalyzerError,
     OpenAIAnalyzerConfig,
     OpenAIChatAnalyzer,
+    events_from_payload,
     message_content_from_sse_lines,
 )
 from engrain.loaders import get_loader
 from engrain.mcp_contract import contract
-from engrain.orm import LearningEventModel
+from engrain.orm import LearningObservationModel, SourceOccurrenceModel
 from engrain.precheck import Prechecker
 from engrain.practice import generate_practice
-from engrain.review import generate_daily_review
+from engrain.review import complete_daily_review, generate_daily_review, prepare_daily_review
 from engrain.sanitize import GENERATED_MARKER, prepare_input
 from engrain.weekly import generate_weekly_review, week_window, weekly_stats
 
@@ -234,7 +235,7 @@ class PipelineTest(unittest.TestCase):
             self.assertEqual(kept[0].session_id, "ses_1")
             self.assertIn("i has a problem", kept[0].text)
 
-    def test_duplicate_import_keeps_source_metadata(self) -> None:
+    def test_repeated_content_keeps_distinct_source_occurrences(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             store = Store(Path(tmp) / "db.sqlite3")
             store.init()
@@ -250,13 +251,16 @@ class PipelineTest(unittest.TestCase):
                 prepared_two = prepare_input(raw_two)
                 self.assertIsNotNone(prepared_two)
                 self.assertEqual(prepared_one.content_hash, prepared_two.content_hash)
+                self.assertEqual(store.add_input(prepared_two), input_id)
+
+                # Re-importing the exact same source is idempotent.
                 self.assertIsNone(store.add_input(prepared_two))
 
                 row = store.get_input(input_id)
                 self.assertIsNotNone(row)
                 metadata = json.loads(row["metadata"])
                 self.assertEqual(metadata["source_count"], 2)
-                self.assertEqual(len(metadata["duplicate_sources"]), 1)
+                self.assertEqual(store.stats()["source_occurrences"], 2)
             finally:
                 store.close()
 
@@ -286,11 +290,24 @@ class PipelineTest(unittest.TestCase):
                 review = generate_daily_review(store, limit=3)
                 self.assertIn(GENERATED_MARKER, review)
                 self.assertIn("I have", review)
+                # Rendering is read-only and repeatable.
+                self.assertIn("I have", generate_daily_review(store, limit=3))
                 reviewed_events = [
                     event
                     for pattern in store.all_patterns(limit=10)
                     for event in store.events_for_pattern(int(pattern["id"]), limit=10)
-                    if event["reviewed_in_daily"]
+                    if event["reviewed_at"]
+                ]
+                self.assertEqual(reviewed_events, [])
+
+                draft = prepare_daily_review(store, limit=3)
+                completion = complete_daily_review(store, draft)
+                self.assertGreaterEqual(len(completion.observation_ids), 1)
+                reviewed_events = [
+                    event
+                    for pattern in store.all_patterns(limit=10)
+                    for event in store.events_for_pattern(int(pattern["id"]), limit=10)
+                    if event["reviewed_at"]
                 ]
                 self.assertGreaterEqual(len(reviewed_events), 1)
                 second_review = generate_daily_review(store, limit=3)
@@ -326,7 +343,7 @@ class PipelineTest(unittest.TestCase):
                                     {
                                         "events": [
                                             {
-                                                "original_text": row["text"],
+                                                "original_text": "A model-supplied value must not replace the source.",
                                                 "natural_text": "Could you help me fix this issue locally?",
                                                 "issue_type": "tone",
                                                 "explanation": "Could you help me is smoother, and help takes a bare verb.",
@@ -366,10 +383,47 @@ class PipelineTest(unittest.TestCase):
 
                 self.assertEqual(len(events), 1)
                 self.assertEqual(events[0].generated_by, "openai-chat-completions")
+                self.assertEqual(events[0].original_text, row["text"])
                 self.assertEqual(events[0].natural_text, "Could you help me fix this issue locally?")
                 self.assertTrue(events[0].output_anki)
             finally:
                 store.close()
+
+    def test_openai_events_are_deduplicated_by_pattern_identity(self) -> None:
+        input_row = {
+            "id": 17,
+            "source_type": "test",
+            "source_id": "message",
+            "source_path": "/private/session.jsonl",
+            "session_id": "session",
+            "text": "This is a sufficiently long English sentence for analysis.",
+        }
+
+        def item(pattern_key: str, rule: str, natural_text: str) -> dict[str, object]:
+            return {
+                "pattern_key": pattern_key,
+                "natural_text": natural_text,
+                "issue_type": "grammar",
+                "explanation": "A reusable explanation.",
+                "reusable_rule": rule,
+                "severity": 3,
+                "review_priority": 3.0,
+            }
+
+        events = events_from_payload(
+            input_row,
+            [
+                item("model:first", "The same display wording.", "First correction."),
+                item("model:second", "The same display wording.", "Second correction."),
+                item("model:first", "Updated display wording.", "Duplicate correction."),
+            ],
+        )
+
+        self.assertEqual([event.pattern_key for event in events], ["model:first", "model:second"])
+        self.assertEqual(
+            [event.natural_text for event in events],
+            ["First correction.", "Second correction."],
+        )
 
     def test_practice_records_latest_result(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -442,16 +496,17 @@ class PipelineTest(unittest.TestCase):
 
                 patterns = store.all_patterns(limit=10)
                 pattern = patterns[0]
-                for current_pattern in patterns:
-                    pattern_events = store.events_for_pattern(int(current_pattern["id"]), limit=10)
-                    self.assertEqual(len(pattern_events), 3)
-                    for event in pattern_events[:2]:
-                        event_row = store.session.get(LearningEventModel, int(event["id"]))
-                        self.assertIsNotNone(event_row)
-                        event_row.created_at = previous_stamp
-                    current_event = store.session.get(LearningEventModel, int(pattern_events[2]["id"]))
-                    self.assertIsNotNone(current_event)
-                    current_event.created_at = current_stamp
+                occurrences = list(
+                    store.session.query(SourceOccurrenceModel).order_by(SourceOccurrenceModel.id.asc())
+                )
+                self.assertEqual(len(occurrences), 3)
+                for occurrence in occurrences[:2]:
+                    occurrence.occurred_at = previous_stamp
+                occurrences[2].occurred_at = current_stamp
+                observations = list(store.session.query(LearningObservationModel))
+                occurrence_times = {int(row.id): row.occurred_at for row in occurrences}
+                for observation in observations:
+                    observation.occurred_at = occurrence_times[int(observation.occurrence_id)]
                 store.session.commit()
                 store.record_review("pattern", int(pattern["id"]), "again", current_stamp, 1.0, 5.0)
 

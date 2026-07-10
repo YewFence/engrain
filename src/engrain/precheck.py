@@ -59,7 +59,8 @@ def local_precheck(text: str, input_id: int) -> list[CandidateIssue]:
     ]
     issues: list[CandidateIssue] = []
     for pattern, rule_id, category, message, replacements, confidence in rules:
-        for match in re.finditer(pattern, text, flags=re.IGNORECASE):
+        flags = 0 if rule_id == "EN_CAPITALIZE_I" else re.IGNORECASE
+        for match in re.finditer(pattern, text, flags=flags):
             issues.append(
                 CandidateIssue(
                     input_id=input_id,

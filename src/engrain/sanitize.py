@@ -50,7 +50,12 @@ def redact_sensitive(text: str) -> tuple[str, bool]:
 
         return inner
 
-    text = ASSIGNMENT_SECRET_RE.sub(lambda m: f"{m.group(1)}=<SECRET_1>", text)
+    def redact_assignment(match: re.Match[str]) -> str:
+        nonlocal changed
+        changed = True
+        return f"{match.group(1)}=<SECRET_1>"
+
+    text = ASSIGNMENT_SECRET_RE.sub(redact_assignment, text)
     text = EMAIL_RE.sub(repl("EMAIL"), text)
     text = URL_RE.sub(repl("URL"), text)
     text = KEY_RE.sub(repl("SECRET"), text)
@@ -77,7 +82,16 @@ def is_english_dominant(text: str) -> bool:
 
 
 def content_hash(text: str) -> str:
-    normalized = normalize_text(text).lower()
+    # Case is part of English correctness (for example ``i`` versus ``I``),
+    # so analysis-cache identity must preserve it.
+    normalized = normalize_text(text)
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
+def legacy_content_hash(text: str) -> str:
+    """Return the pre-v2 case-insensitive hash for lazy database adoption."""
+
+    normalized = normalize_text(text).casefold()
     return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
 

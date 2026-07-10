@@ -4,17 +4,21 @@ Engrain 的导出文件都是普通 Markdown，不依赖 Obsidian、Anki 或其�
 
 ## 默认导出目录
 
-默认导出目录是。
+默认导出目录是：
 
 ```text
-exports/engrain
+$XDG_DATA_HOME/engrain/exports
 ```
 
-可以通过全局参数修改。
+没有设置 `XDG_DATA_HOME` 时是 `~/.local/share/engrain/exports`。默认位置不随当前工作目录变化。
+
+可以通过全局参数或 `ENGRAIN_EXPORT_DIR` 修改。
 
 ```bash
 uv run engrain --export-dir ./notes/engrain export-daily
 ```
+
+在 POSIX 系统上，新建导出目录使用 `0700`，每个生成的 Markdown 文件写盘后收紧到 `0600`。若自定义导出目录已经存在，Engrain 保留目录本身的既有 mode，只收紧生成文件。
 
 ## 生成标记
 
@@ -44,7 +48,11 @@ uv run engrain export-daily --date 2026-05-07
 daily-review-YYYY-MM-DD.md
 ```
 
-内容包括日期、生成时间、重点错误模式、真实例句、自然版本、来源摘要和下一步练习建议。
+内容包括日期、生成时间、重点错误模式、真实例句、自然版本、公开来源摘要和下一步练习建议。来源以 `provider#短指纹` 显示，不包含完整本地路径。
+
+文件名和内容中的日期按配置的 IANA 本地时区计算。数据库仍保存 UTC；导出时会把本地日期转换成 UTC 半开区间。可以使用全局 `--timezone Asia/Shanghai` 或 `ENGRAIN_TIMEZONE` 覆盖系统时区。
+
+日复盘导出是纯读取操作：它不会把事件标记为已复盘，也不会设置错误模式的冷却期。需要在实际完成复盘后推进状态时，请使用 `review --complete`。
 
 ## 周复盘导出
 
@@ -64,7 +72,7 @@ uv run engrain export-weekly --week 2026-05-07 --renderer local
 weekly-review-YYYY-MM-DD.md
 ```
 
-文件名中的日期是目标 ISO 周的周一。
+文件名中的日期是目标时区里 ISO 周的周一。Markdown 标题显示包含性的周日，例如 `2026-07-06 to 2026-07-12`；底层统计 payload 的 `week.end` 仍是排他的下周一 `2026-07-13`。
 
 ## 个人表达手册导出
 
@@ -84,7 +92,9 @@ uv run engrain export-handbook --limit 100
 personal-expression-handbook.md
 ```
 
-表达手册会按优先级汇总错误模式，每个模式包含问题类型、可复用规则、严重度、触发次数、练习建议、用户例句、自然版本和来源摘要。
+表达手册只汇总 `trigger_count > 0` 的 active pattern，并按优先级排序。每个模式包含问题类型、可复用规则、严重度、触发次数、练习建议、用户例句、自然版本和公开来源摘要；分析重跑后已没有 observation 的零触发历史模式不会导出。
+
+所有 Markdown 在写盘前都会再次过滤绝对本地路径。这层出口保护也覆盖旧数据库中尚未迁移的 legacy 来源摘要。
 
 ## Obsidian 使用方式
 

@@ -2,6 +2,7 @@
 __pycache__/
 *.py[cod]
 .engrain/
+.english-learn/
 exports/engrain/
 .pytest_cache/
 dist/

@@ -21,7 +21,7 @@ uv run engrain --db ./data/english.sqlite3 init
 导入输出类似。
 
 ```json
-{"imported": 0, "duplicate": 0, "filtered": 10}
+{"imported_occurrences": 0, "new_contents": 0, "duplicate_sources": 0, "filtered": 10}
 ```
 
 常见原因如下。
@@ -44,10 +44,11 @@ uv run engrain stats
 
 如果 `pending_inputs` 为 0，说明没有待分析输入。如果 `candidate_issues` 有增长但 `learning_events` 没增长，说明当前文本没有命中高价值规则，或者 OpenAI 分析器把问题标记为 ignored。
 
-可以用内置样例句验证链路。
+可以用内置样例句验证分析链路。默认 `check-text` 只预览，不会改变 `stats`；如果还要验证保存与统计，使用 `--save`。
 
 ```bash
 uv run engrain check-text "i has a problem and it works in my local."
+uv run engrain check-text "i has a problem and it works in my local." --save
 uv run engrain stats
 ```
 
@@ -61,7 +62,7 @@ export OPENAI_MODEL="gpt-4.1-mini"
 uv run engrain --analyzer openai analyze
 ```
 
-如果使用兼容服务，检查 `OPENAI_BASE_URL` 是否以 `/v1` 结尾，项目会自动拼接 `/chat/completions`。
+如果使用兼容服务，检查 `OPENAI_BASE_URL` 是否是该服务要求的 API 根地址，通常以 `/v1` 结尾。Engrain 通过官方 OpenAI Python SDK 调用 Chat Completions，默认使用非流式 JSON mode。
 
 ```bash
 export OPENAI_BASE_URL="https://your-compatible-endpoint/v1"
@@ -97,7 +98,7 @@ No learning events are ready for review yet.
 
 | 原因 | 处理 |
 | --- | --- |
-| 没有导入输入 | 先运行 `import` 或 `check-text` |
+| 没有保存输入 | 先运行 `import` 或 `check-text TEXT --save`；默认 `check-text` 只预览 |
 | 没有分析输入 | 运行 `analyze` |
 | 没有高价值事件 | 换用更典型的样例或 OpenAI 分析器 |
 | 模式在冷却期 | 等冷却期结束，或查看周复盘和表达手册 |
@@ -110,10 +111,10 @@ No learning events are ready for review yet.
 No review target is available yet. Import and analyze some user English first.
 ```
 
-说明数据库里还没有错误模式。先完成一次导入和分析，或用 `check-text` 验证。
+说明数据库里还没有 active pattern。陪练只使用 `trigger_count > 0` 的模式；数据库中即使保留了分析重跑后归零的历史 pattern，也不会拿它生成练习。先完成一次导入和分析，或用 `check-text --save` 写入一个样例。
 
 ```bash
-uv run engrain check-text "i has a problem and it works in my local."
+uv run engrain check-text "i has a problem and it works in my local." --save
 uv run engrain practice
 ```
 
@@ -127,6 +128,29 @@ uv run engrain weekly-review --week 2026-05-07
 ```
 
 周复盘的 `--week` 可以是目标周内任意一天，不要求必须是周一。
+
+## 日期落在昨天或下一周
+
+Engrain 默认按系统检测到的 IANA 时区解释“今天”和周边界，数据库中看到 UTC 时间是正常的。如果本地午夜附近的记录落入了意外日期，先显式指定时区；全局参数必须写在子命令前：
+
+```bash
+uv run engrain --timezone Asia/Shanghai review --date 2026-07-10
+uv run engrain --timezone Asia/Shanghai weekly-stats --week 2026-07-10
+```
+
+也可以设置 `ENGRAIN_TIMEZONE=Asia/Shanghai`。值必须是有效 IANA 名称，像 `Mars/Olympus` 这样的值会返回 input error。周统计 payload 的 `week.end` 是排他的下周一，而 Markdown 标题显示包含性的周日，两者相差一天是有意设计。
+
+## inputs 数量因大小写增加
+
+content cache 有意保留大小写。`i have a problem` 与 `I have a problem` 会建立不同 `inputs` 并分别分析，因为 capitalization 本身就是学习信号。旧数据库的不区分大小写 hash 会在完全相同文本再次出现时惰性升级，不会继续吞掉大小写变体。
+
+## 表达手册为空但数据库有 pattern
+
+短陪练和个人表达手册只读取 `trigger_count > 0` 的 active pattern。分析重跑可能保留一个零触发的历史身份行；它仍可能计入底层 `error_patterns` 表行数，但不会进入练习或手册，这是预期行为。
+
+## 数据文件权限比预期严格
+
+在 POSIX 系统上，Engrain 会把 SQLite 数据库和生成的 Markdown 文件设为 `0600`，新建应用/导出目录使用 `0700`。需要让其他系统用户读取导出时，请在充分理解隐私影响后自行通过用户组、ACL 或复制流程授权；Engrain 不会默认放宽权限。已有自定义目录本身的 mode 不会被自动改写。
 
 ## 导出文件被覆盖
 
