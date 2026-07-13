@@ -110,7 +110,7 @@ def review_history_count(store: Store, pattern_id: int) -> int:
 
 
 class PracticeAtomicityTest(unittest.TestCase):
-    def test_daily_review_completion_rolls_back_observations_and_cooldown_together(self) -> None:
+    def test_daily_review_completion_rolls_back_observations_and_fsrs_together(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             store = Store(Path(tmp) / "db.sqlite3")
             store.init()
@@ -123,11 +123,13 @@ class PracticeAtomicityTest(unittest.TestCase):
                         "Use I have when writing in the first person.",
                     )
                 )
-                draft = prepare_daily_review(store, day="2026-07-10")
+                draft = prepare_daily_review(store)
                 self.assertTrue(draft.items)
+                pattern_id = draft.items[0].pattern_id
+                before = state_snapshot(store, pattern_id)
                 original_complete = db_module._complete_daily_review_in_session
 
-                def fail_after_all_writes(*args: object, **kwargs: object) -> tuple[int, ...]:
+                def fail_after_all_writes(*args: object, **kwargs: object) -> object:
                     completed = original_complete(*args, **kwargs)
                     session = args[0]
                     session.flush()  # type: ignore[union-attr]
@@ -150,6 +152,8 @@ class PracticeAtomicityTest(unittest.TestCase):
                     self.assertTrue(all(item.reviewed_at is None for item in observations))
                     self.assertIsNone(pattern.cooldown_until)
                     self.assertFalse(event.reviewed_in_daily)
+                self.assertEqual(state_snapshot(store, pattern_id), before)
+                self.assertEqual(review_history_count(store, pattern_id), 0)
             finally:
                 store.close()
 
@@ -165,7 +169,7 @@ class PracticeAtomicityTest(unittest.TestCase):
                 store.add_learning_event(
                     learning_event(input_id, "test:daily-second", "Use the second daily rule.")
                 )
-                draft = prepare_daily_review(store, day="2026-07-10", limit=3)
+                draft = prepare_daily_review(store, limit=3)
                 self.assertEqual(len(draft.items), 2)
 
                 completion = complete_daily_review(store, draft)
@@ -193,9 +197,13 @@ class PracticeAtomicityTest(unittest.TestCase):
                     self.assertTrue(all(value.reviewed_at is not None for value in observations))
                     self.assertEqual(len({value.reviewed_at for value in observations}), 1)
                     self.assertTrue(
-                        all(value.cooldown_until == completion.cooldown_until for value in patterns)
+                        all(value.cooldown_until is None for value in patterns)
                     )
                     self.assertTrue(all(value.reviewed_in_daily for value in events))
+                    states = list(session.scalars(select(ReviewStateModel)))
+                    self.assertTrue(all(value.last_result == "good" for value in states))
+                    self.assertEqual(len(list(session.scalars(select(ReviewHistoryModel)))), 2)
+                self.assertEqual(len(completion.next_due_by_pattern), 2)
             finally:
                 store.close()
 

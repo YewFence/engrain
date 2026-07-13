@@ -160,6 +160,12 @@ class CoreInvariantTest(unittest.TestCase):
                 self.assertEqual(stats["learning_events"], 3)
                 self.assertEqual(stats["learning_observations"], 6)
                 self.assertTrue(all(pattern.trigger_count == 2 for pattern in store.all_patterns()))
+                self.assertTrue(
+                    all(
+                        len(store.review_examples_for_pattern(int(pattern.id), limit=2)) == 1
+                        for pattern in store.all_patterns()
+                    )
+                )
 
                 exact_retry = store.ingest_input(
                     prepared_record("i has a problem in my local.", source_id="two")
@@ -209,7 +215,7 @@ class CoreInvariantTest(unittest.TestCase):
             finally:
                 store.close()
 
-    def test_historical_occurrence_stays_in_its_original_day_and_week(self) -> None:
+    def test_historical_occurrence_keeps_activity_date_but_enters_due_review_queue(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             store = Store(Path(tmp) / "db.sqlite3")
             store.init()
@@ -223,10 +229,10 @@ class CoreInvariantTest(unittest.TestCase):
                 )
                 analyze_content(store, ingest.content_id)
 
-                self.assertIn("I have", generate_daily_review(store, day="2026-04-30"))
+                self.assertIn("I have", generate_daily_review(store))
                 self.assertIn(
-                    "No learning events are ready for review yet.",
-                    generate_daily_review(store, day="2026-07-10"),
+                    "No error patterns are due for review yet.",
+                    generate_daily_review(store, day="2026-04-30"),
                 )
                 stats = weekly_stats(store, week="2026-04-30")
                 self.assertGreater(stats["totals"]["event_count"], 0)

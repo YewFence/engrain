@@ -13,7 +13,7 @@ from sqlalchemy import select
 from engrain.db import Store
 from engrain.exporters import export_daily_review, export_weekly_review
 from engrain.models import InputRecord, LearningEvent
-from engrain.orm import LearningObservationModel, ReviewHistoryModel
+from engrain.orm import LearningObservationModel, ReviewHistoryModel, ReviewStateModel
 from engrain.review import DailyReviewDraft, prepare_daily_review
 from engrain.time_utils import detect_system_timezone_name, local_day_utc_range
 from engrain.weekly import render_weekly_review_template, week_window, weekly_stats
@@ -36,7 +36,7 @@ class TimezoneBoundaryTest(unittest.TestCase):
         ):
             self.assertEqual(detect_system_timezone_name(), "UTC")
 
-    def test_shanghai_daily_review_uses_a_half_open_utc_range(self) -> None:
+    def test_daily_review_converts_local_day_end_to_fsrs_due_cutoff(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             store = Store(Path(tmp) / "profile.sqlite3")
             store.init()
@@ -48,17 +48,19 @@ class TimezoneBoundaryTest(unittest.TestCase):
                     ("next", "2026-07-10T16:00:00Z", "At the next local day boundary."),
                 ):
                     add_analyzed_occurrence(store, source_id, occurred_at, text)
+                with store.session_factory.begin() as session:
+                    state = session.scalar(
+                        select(ReviewStateModel).where(ReviewStateModel.object_type == "pattern")
+                    )
+                    assert state is not None
+                    state.due_at = "2026-07-10T16:00:00+00:00"
 
                 shanghai_draft = prepare_daily_review(
                     store,
                     day="2026-07-10",
                     timezone=SHANGHAI,
                 )
-                shanghai_times = observation_times(store, shanghai_draft)
-                self.assertEqual(
-                    shanghai_times,
-                    {"2026-07-09T16:30:00Z", "2026-07-10T15:59:59Z"},
-                )
+                self.assertEqual(observation_times(store, shanghai_draft), set())
                 self.assertIn("# Daily Review 2026-07-10", shanghai_draft.markdown)
 
                 next_day = prepare_daily_review(
@@ -68,7 +70,12 @@ class TimezoneBoundaryTest(unittest.TestCase):
                 )
                 self.assertEqual(
                     observation_times(store, next_day),
-                    {"2026-07-10T16:00:00Z"},
+                    {
+                        "2026-07-09T15:59:59Z",
+                        "2026-07-09T16:30:00Z",
+                        "2026-07-10T15:59:59Z",
+                        "2026-07-10T16:00:00Z",
+                    },
                 )
 
                 utc_draft = prepare_daily_review(
@@ -78,7 +85,12 @@ class TimezoneBoundaryTest(unittest.TestCase):
                 )
                 self.assertEqual(
                     observation_times(store, utc_draft),
-                    {"2026-07-10T15:59:59Z", "2026-07-10T16:00:00Z"},
+                    {
+                        "2026-07-09T15:59:59Z",
+                        "2026-07-09T16:30:00Z",
+                        "2026-07-10T15:59:59Z",
+                        "2026-07-10T16:00:00Z",
+                    },
                 )
 
                 export_path = export_daily_review(

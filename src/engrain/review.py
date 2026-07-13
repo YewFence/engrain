@@ -39,12 +39,13 @@ class DailyReviewDraft:
 
 @dataclass(frozen=True, slots=True)
 class DailyReviewCompletion:
-    """The state changes made when a daily review is explicitly completed."""
+    """The observation and FSRS state changes made by one completed draft."""
 
     day: str
     pattern_ids: tuple[int, ...]
     observation_ids: tuple[int, ...]
-    cooldown_until: str | None
+    result: str
+    next_due_by_pattern: tuple[tuple[int, str], ...]
 
     @property
     def event_ids(self) -> tuple[int, ...]:
@@ -60,8 +61,15 @@ def prepare_daily_review(
     """Select and render a daily review without changing learning state."""
 
     review_day = normalize_day(day, timezone=timezone)
-    start_at, end_at = day_bounds(review_day, timezone=timezone)
-    patterns = store.top_patterns_for_review(start_at, end_at, limit=limit)
+    due_before = (
+        datetime.now(UTC).isoformat()
+        if day is None
+        else (
+            datetime.fromisoformat(day_bounds(review_day, timezone=timezone)[1])
+            - timedelta(microseconds=1)
+        ).isoformat()
+    )
+    patterns = store.top_patterns_for_review(due_before, limit=limit)
     items = tuple(
         DailyReviewItem(
             pattern_id=int(pattern["id"]),
@@ -79,16 +87,10 @@ def generate_daily_review(
     store: Store,
     day: str | None = None,
     limit: int = 3,
-    cooldown_days: int | None = None,
     timezone: TimezoneLike = None,
 ) -> str:
-    """Render a daily review without marking events or starting cooldowns.
+    """Render a daily review without advancing FSRS state."""
 
-    ``cooldown_days`` remains in the signature for callers using the old API. It
-    has no effect here; cooldowns are applied only by :func:`complete_daily_review`.
-    """
-
-    del cooldown_days
     return prepare_daily_review(
         store,
         day=day,
@@ -100,34 +102,39 @@ def generate_daily_review(
 def complete_daily_review(
     store: Store,
     draft: DailyReviewDraft,
-    cooldown_days: int = 3,
+    result: str = "good",
 ) -> DailyReviewCompletion:
-    """Mark exactly one rendered draft as completed and start its cooldowns."""
+    """Complete exactly one rendered draft and update FSRS scheduling."""
 
-    if cooldown_days < 0:
-        raise ValueError("cooldown_days must be zero or greater")
+    result = result.lower().strip()
+    if result not in {"again", "hard", "good", "easy"}:
+        raise ValueError("review result must be one of again, hard, good, easy")
     if not draft.items:
         return DailyReviewCompletion(
             day=draft.day,
             pattern_ids=(),
             observation_ids=(),
-            cooldown_until=None,
+            result=result,
+            next_due_by_pattern=(),
         )
 
-    cooldown_until = (datetime.now(UTC) + timedelta(days=cooldown_days)).replace(microsecond=0).isoformat()
-    completed_observation_ids = store.complete_daily_review(
+    committed = store.complete_daily_review(
         (
             (item.pattern_id, item.observation_ids)
             for item in draft.items
         ),
-        cooldown_until,
+        result,
     )
 
     return DailyReviewCompletion(
         day=draft.day,
         pattern_ids=draft.pattern_ids,
-        observation_ids=completed_observation_ids,
-        cooldown_until=cooldown_until,
+        observation_ids=committed.observation_ids,
+        result=result,
+        next_due_by_pattern=tuple(
+            (schedule.pattern_id, schedule.next_due)
+            for schedule in committed.schedules
+        ),
     )
 
 
@@ -149,18 +156,20 @@ def render_daily_review(
     ]
 
     if not patterns:
-        lines.extend(["No learning events are ready for review yet.", ""])
+        lines.extend(["No error patterns are due for review yet.", ""])
         return "\n".join(lines)
 
-    start_date, end_date = day_bounds(review_day, timezone=timezone)
+    del timezone
     for index, pattern in enumerate(patterns, start=1):
-        events = store.events_for_pattern_between(int(pattern["id"]), start_date, end_date, limit=2)
+        events = store.review_examples_for_pattern(int(pattern["id"]), limit=2)
         lines.extend(
             [
                 f"## {index}. {pattern['title']}",
                 "",
+                f"Pattern ID: {int(pattern['id'])}",
                 f"Type: {pattern['issue_type']}",
                 f"Why it matters: {pattern['reusable_rule']}",
+                f"Due: {pattern['due_at']}",
                 f"Priority: {float(pattern['priority']):.1f}",
                 f"Triggers: {pattern['trigger_count']}",
                 "",

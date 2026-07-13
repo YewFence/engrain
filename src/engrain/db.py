@@ -9,7 +9,7 @@ from typing import Any, Iterable
 
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import create_engine, delete, event, func, select
+from sqlalchemy import case, create_engine, delete, event, func, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
@@ -55,6 +55,19 @@ class AnalysisCommitResult:
     candidate_count: int
     event_count: int
     observation_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class DailyReviewScheduleResult:
+    pattern_id: int
+    result: str
+    next_due: str
+
+
+@dataclass(frozen=True, slots=True)
+class DailyReviewCommitResult:
+    observation_ids: tuple[int, ...]
+    schedules: tuple[DailyReviewScheduleResult, ...]
 
 
 class Store:
@@ -208,6 +221,7 @@ class Store:
                     )
                 for pattern_id in affected_pattern_ids:
                     _refresh_pattern_aggregate(session, pattern_id)
+                    _pull_review_due_forward(session, pattern_id, now)
 
                 result = IngestResult(
                     content_id=int(content.id),
@@ -413,6 +427,7 @@ class Store:
             session.flush()
             for pattern_id in affected_patterns:
                 _refresh_pattern_aggregate(session, pattern_id)
+                _pull_review_due_forward(session, pattern_id, now)
 
             run.status = "succeeded"
             run.error = None
@@ -492,6 +507,8 @@ class Store:
                 )
             session.flush()
             _refresh_pattern_aggregate(session, int(pattern.id))
+            if occurrences and not event.ignored:
+                _pull_review_due_forward(session, int(pattern.id), now)
             event_id = int(row.id)
         self.session.expire_all()
         return event_id
@@ -549,53 +566,111 @@ class Store:
 
     def top_patterns_for_review(
         self,
-        start_at: str | None = None,
-        end_at: str | None = None,
+        due_before: str,
         limit: int = 3,
     ) -> list[RowView]:
-        """Return unreviewed patterns within an optional half-open UTC range."""
+        """Return active FSRS cards due by the requested cutoff."""
 
-        if (start_at is None) != (end_at is None):
-            raise ValueError("Review range requires both start_at and end_at")
-        now = utc_now()
         statement = (
-            select(
-                ErrorPatternModel,
-                func.count(LearningObservationModel.id).label("event_count"),
-                func.group_concat(LearningObservationModel.id).label("observation_ids"),
-            )
-            .join(LearningObservationModel, LearningObservationModel.pattern_id == ErrorPatternModel.id)
+            select(ErrorPatternModel, ReviewStateModel)
             .join(
-                LearningEventModel,
-                LearningEventModel.id == LearningObservationModel.learning_event_id,
+                ReviewStateModel,
+                (ReviewStateModel.object_type == "pattern")
+                & (ReviewStateModel.object_id == ErrorPatternModel.id),
             )
             .where(
-                LearningEventModel.ignored.is_(False),
-                LearningObservationModel.reviewed_at.is_(None),
-                (ErrorPatternModel.cooldown_until.is_(None)) | (ErrorPatternModel.cooldown_until <= now),
+                ErrorPatternModel.trigger_count > 0,
+                ReviewStateModel.due_at <= due_before,
+                (ErrorPatternModel.cooldown_until.is_(None))
+                | (ErrorPatternModel.cooldown_until <= due_before),
             )
-            .group_by(ErrorPatternModel.id)
             .order_by(
                 ErrorPatternModel.priority.desc(),
+                ReviewStateModel.lapse_count.desc(),
+                ReviewStateModel.due_at.asc(),
                 ErrorPatternModel.trigger_count.desc(),
                 ErrorPatternModel.last_triggered_at.desc(),
             )
             .limit(limit)
         )
-        if start_at is not None and end_at is not None:
-            statement = statement.where(
-                LearningObservationModel.occurred_at >= start_at,
-                LearningObservationModel.occurred_at < end_at,
+        patterns: list[RowView] = []
+        for pattern, state in self.session.execute(statement).all():
+            observation_ids = tuple(
+                int(value)
+                for value in self.session.scalars(
+                    select(LearningObservationModel.id)
+                    .join(
+                        LearningEventModel,
+                        LearningEventModel.id == LearningObservationModel.learning_event_id,
+                    )
+                    .where(
+                        LearningObservationModel.pattern_id == pattern.id,
+                        LearningObservationModel.reviewed_at.is_(None),
+                        LearningEventModel.ignored.is_(False),
+                    )
+                    .order_by(LearningObservationModel.occurred_at.desc())
+                )
             )
-        return [
-            pattern_view(
-                pattern,
-                event_count=int(event_count or 0),
-                observation_ids=observation_ids,
+            view = pattern_review_view(pattern, state)
+            view.update(
+                event_count=len(observation_ids),
+                observation_ids=",".join(str(value) for value in observation_ids),
                 event_ids=observation_ids,
             )
-            for pattern, event_count, observation_ids in self.session.execute(statement).all()
-        ]
+            patterns.append(view)
+        return patterns
+
+    def review_examples_for_pattern(self, pattern_id: int, limit: int = 2) -> list[RowView]:
+        """Prefer recent unreviewed observations, then recent reviewed history."""
+
+        review_rank = case(
+            (LearningObservationModel.reviewed_at.is_(None), 0),
+            else_=1,
+        )
+        event_ids = tuple(
+            int(value)
+            for value in self.session.scalars(
+                select(LearningEventModel.id)
+                .join(
+                    LearningObservationModel,
+                    LearningObservationModel.learning_event_id == LearningEventModel.id,
+                )
+                .where(
+                    LearningObservationModel.pattern_id == pattern_id,
+                    LearningEventModel.ignored.is_(False),
+                )
+                .group_by(LearningEventModel.id)
+                .order_by(
+                    func.min(review_rank).asc(),
+                    func.max(LearningObservationModel.occurred_at).desc(),
+                )
+                .limit(limit)
+            )
+        )
+        examples: list[RowView] = []
+        for event_id in event_ids:
+            row = self.session.execute(
+                select(LearningEventModel, SourceOccurrenceModel, LearningObservationModel)
+                .join(
+                    LearningObservationModel,
+                    LearningObservationModel.learning_event_id == LearningEventModel.id,
+                )
+                .join(
+                    SourceOccurrenceModel,
+                    SourceOccurrenceModel.id == LearningObservationModel.occurrence_id,
+                )
+                .where(LearningEventModel.id == event_id)
+                .order_by(
+                    review_rank.asc(),
+                    LearningObservationModel.occurred_at.desc(),
+                )
+                .limit(1)
+            ).first()
+            if row is None:
+                continue
+            event, occurrence, observation = row
+            examples.append(event_occurrence_view(event, occurrence, observation))
+        return examples
 
     def events_for_pattern(self, pattern_id: int, limit: int = 3) -> list[RowView]:
         statement = (
@@ -675,9 +750,9 @@ class Store:
     def complete_daily_review(
         self,
         items: Iterable[tuple[int, Iterable[int]]],
-        cooldown_until: str,
-    ) -> tuple[int, ...]:
-        """Complete one rendered daily-review draft in a single transaction."""
+        result: str,
+    ) -> DailyReviewCommitResult:
+        """Complete one rendered daily-review draft and schedule every pattern."""
 
         normalized_items = tuple(
             (int(pattern_id), tuple(dict.fromkeys(int(value) for value in observation_ids)))
@@ -688,7 +763,7 @@ class Store:
                 return _complete_daily_review_in_session(
                     session,
                     normalized_items,
-                    cooldown_until,
+                    result,
                     utc_now(),
                 )
         finally:
@@ -1126,14 +1201,22 @@ def _mark_observations_reviewed_in_session(
 def _complete_daily_review_in_session(
     session: Session,
     items: tuple[tuple[int, tuple[int, ...]], ...],
-    cooldown_until: str,
+    result: str,
     reviewed_at: str,
-) -> tuple[int, ...]:
+) -> DailyReviewCommitResult:
     completed_ids: list[int] = []
+    schedules: list[DailyReviewScheduleResult] = []
+    reviewed_datetime = datetime.fromisoformat(reviewed_at.replace("Z", "+00:00"))
     for pattern_id, observation_ids in items:
         pattern = session.get(ErrorPatternModel, pattern_id)
-        if pattern is None:
-            raise ValueError(f"Daily review pattern not found: {pattern_id}")
+        state = session.scalar(
+            select(ReviewStateModel).where(
+                ReviewStateModel.object_type == "pattern",
+                ReviewStateModel.object_id == pattern_id,
+            )
+        )
+        if pattern is None or state is None:
+            raise ValueError(f"Daily review state not found: pattern:{pattern_id}")
 
         observations: list[LearningObservationModel] = []
         if observation_ids:
@@ -1156,9 +1239,28 @@ def _complete_daily_review_in_session(
         completed_ids.extend(
             _mark_observations_reviewed_in_session(session, observations, reviewed_at)
         )
-        pattern.cooldown_until = cooldown_until
+        schedule_update = schedule_review(
+            pattern_review_view(pattern, state),
+            result,
+            now=reviewed_datetime,
+        )
+        _record_review_in_session(
+            session,
+            "pattern",
+            pattern_id,
+            result,
+            schedule_update,
+        )
+        pattern.cooldown_until = None
         pattern.updated_at = reviewed_at
-    return tuple(completed_ids)
+        schedules.append(
+            DailyReviewScheduleResult(
+                pattern_id=pattern_id,
+                result=result,
+                next_due=schedule_update.due_at,
+            )
+        )
+    return DailyReviewCommitResult(tuple(completed_ids), tuple(schedules))
 
 
 def _complete_practice_session_in_session(
@@ -1269,6 +1371,22 @@ def _refresh_pattern_aggregate(session: Session, pattern_id: int) -> None:
     row.updated_at = utc_now()
 
 
+def _pull_review_due_forward(session: Session, pattern_id: int, due_at: str) -> None:
+    """Make new mistake evidence due without rewriting the card's FSRS memory state."""
+
+    state = session.scalar(
+        select(ReviewStateModel).where(
+            ReviewStateModel.object_type == "pattern",
+            ReviewStateModel.object_id == pattern_id,
+        )
+    )
+    if state is not None and state.due_at > due_at:
+        state.due_at = due_at
+    pattern = session.get(ErrorPatternModel, pattern_id)
+    if pattern is not None:
+        pattern.cooldown_until = None
+
+
 def sqlite_url(path: Path) -> str:
     return f"sqlite:///{path.expanduser().resolve()}"
 
@@ -1354,6 +1472,8 @@ def event_occurrence_view(
 __all__ = [
     "AnalysisClaim",
     "AnalysisCommitResult",
+    "DailyReviewCommitResult",
+    "DailyReviewScheduleResult",
     "IngestResult",
     "SQLAlchemyError",
     "Store",

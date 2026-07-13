@@ -95,7 +95,6 @@ uv run engrain --analyzer openai analyze
 | `ENGRAIN_DB` | SQLite 数据库路径 |
 | `ENGRAIN_EXPORT_DIR` | Markdown 导出目录 |
 | `ENGRAIN_LANGUAGE_TOOL_URL` | LanguageTool 服务地址 |
-| `ENGRAIN_REVIEW_COOLDOWN_DAYS` | 日复盘冷却天数，必须是大于等于 `0` 的整数 |
 | `ENGRAIN_TIMEZONE` | IANA 时区名，例如 `Asia/Shanghai` |
 
 命令行参数的优先级高于环境变量。`--openai-timeout` 当前只提供命令行配置，没有对应环境变量。
@@ -135,9 +134,9 @@ ENGRAIN_TIMEZONE=America/New_York uv run engrain weekly-stats
 
 时区名必须是可用的 IANA 名称。`--timezone` 是全局参数，必须写在子命令前；命令行值优先于 `ENGRAIN_TIMEZONE`。
 
-数据库中的 occurrence、observation 和复习时间仍统一保存为 UTC。查询某个本地日期时，Engrain 会把该时区的两个本地午夜分别转换成 UTC，并使用半开区间 `[start, end)`；因此夏令时切换日即使不是 24 小时也不会串日。
+数据库中的 occurrence、observation 和复习时间仍统一保存为 UTC。周统计等活动查询会把本地日期边界转换为 UTC 半开区间；日复盘的显式 `--date` 则把目标本地日期末转换为 FSRS 到期截止点，因此夏令时切换也不会串日。
 
-日复盘使用 `YYYY-MM-DD` 格式：
+日复盘使用 `YYYY-MM-DD` 格式，含义是预览截至该本地日期末已经到期的队列：
 
 ```bash
 uv run engrain review --date 2026-05-07

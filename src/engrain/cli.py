@@ -115,7 +115,13 @@ def build_parser() -> argparse.ArgumentParser:
     review_parser.add_argument(
         "--complete",
         action="store_true",
-        help="Mark this exact rendered review as completed and start cooldowns",
+        help="Complete this exact review and update FSRS scheduling",
+    )
+    review_parser.add_argument(
+        "--result",
+        choices=["again", "hard", "good", "easy"],
+        default=None,
+        help="FSRS result used with --complete; defaults to good",
     )
     review_parser.set_defaults(func=cmd_review)
 
@@ -343,6 +349,8 @@ def analyze_with_config(
 
 
 def cmd_review(args: argparse.Namespace, config: AppConfig) -> int:
+    if args.result is not None and not args.complete:
+        raise ValueError("--result requires --complete")
     store = open_store(config)
     try:
         draft = prepare_daily_review(
@@ -353,10 +361,11 @@ def cmd_review(args: argparse.Namespace, config: AppConfig) -> int:
         )
         print(draft.markdown)
         if args.complete:
+            result = args.result or "good"
             completion = complete_daily_review(
                 store,
                 draft,
-                cooldown_days=config.review_cooldown_days,
+                result=result,
             )
             print(
                 json.dumps(
@@ -364,7 +373,8 @@ def cmd_review(args: argparse.Namespace, config: AppConfig) -> int:
                         "completed": True,
                         "pattern_ids": completion.pattern_ids,
                         "observation_ids": completion.event_ids,
-                        "cooldown_until": completion.cooldown_until,
+                        "result": completion.result,
+                        "next_due_by_pattern": dict(completion.next_due_by_pattern),
                     },
                     ensure_ascii=False,
                 )

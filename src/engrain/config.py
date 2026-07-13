@@ -29,7 +29,6 @@ class AppConfig:
     db_path: Path = DEFAULT_DB_PATH
     export_dir: Path = DEFAULT_EXPORT_DIR
     language_tool_url: str | None = None
-    review_cooldown_days: int = 3
     timezone: str = DEFAULT_TIMEZONE_NAME
     analyzer: str = "local"
     openai_base_url: str = DEFAULT_OPENAI_BASE_URL
@@ -54,7 +53,6 @@ class AppConfig:
         if resolved_analyzer not in {"local", "openai"}:
             raise ValueError("ENGRAIN_ANALYZER must be local or openai")
 
-        resolved_cooldown = env_int("ENGRAIN_REVIEW_COOLDOWN_DAYS", default=3, minimum=0)
         timezone_value = timezone if timezone is not None else env_value("ENGRAIN_TIMEZONE")
         resolved_timezone = timezone_name(timezone_value)
         resolved_timeout = (
@@ -69,7 +67,6 @@ class AppConfig:
             db_path=Path(db_path or env_value("ENGRAIN_DB") or DEFAULT_DB_PATH).expanduser(),
             export_dir=Path(export_dir or env_value("ENGRAIN_EXPORT_DIR") or DEFAULT_EXPORT_DIR).expanduser(),
             language_tool_url=language_tool_url or env_value("ENGRAIN_LANGUAGE_TOOL_URL"),
-            review_cooldown_days=resolved_cooldown,
             timezone=resolved_timezone,
             analyzer=resolved_analyzer,
             openai_base_url=openai_base_url or env_value("OPENAI_BASE_URL") or DEFAULT_OPENAI_BASE_URL,
@@ -85,16 +82,3 @@ def env_value(name: str) -> str | None:
         return None
     value = value.strip()
     return value or None
-
-
-def env_int(name: str, *, default: int, minimum: int | None = None) -> int:
-    raw = env_value(name)
-    if raw is None:
-        return default
-    try:
-        value = int(raw)
-    except ValueError as exc:
-        raise ValueError(f"{name} must be an integer") from exc
-    if minimum is not None and value < minimum:
-        raise ValueError(f"{name} must be at least {minimum}")
-    return value

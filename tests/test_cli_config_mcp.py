@@ -30,7 +30,6 @@ class ConfigTest(unittest.TestCase):
             env.pop("ENGRAIN_DB", None)
             env.pop("ENGRAIN_EXPORT_DIR", None)
             env.pop("ENGRAIN_ANALYZER", None)
-            env.pop("ENGRAIN_REVIEW_COOLDOWN_DAYS", None)
             env.pop("ENGRAIN_TIMEZONE", None)
             completed = subprocess.run(
                 [
@@ -63,7 +62,6 @@ class ConfigTest(unittest.TestCase):
         env.pop("ENGRAIN_DB", None)
         env.pop("ENGRAIN_EXPORT_DIR", None)
         env.pop("ENGRAIN_ANALYZER", None)
-        env.pop("ENGRAIN_REVIEW_COOLDOWN_DAYS", None)
         env.pop("ENGRAIN_TIMEZONE", None)
         completed = subprocess.run(
             [
@@ -295,6 +293,11 @@ class CLITest(unittest.TestCase):
             self.assertTrue(review_payload["completed"])
             self.assertTrue(review_payload["pattern_ids"])
             self.assertTrue(review_payload["observation_ids"])
+            self.assertEqual(review_payload["result"], "good")
+            self.assertEqual(
+                set(map(int, review_payload["next_due_by_pattern"])),
+                set(review_payload["pattern_ids"]),
+            )
 
             practice_code, practice_stdout, practice_stderr = run_cli(
                 *common,
@@ -335,7 +338,20 @@ class CLITest(unittest.TestCase):
             self.assertEqual(session[0], "good")
             self.assertIsNotNone(session[1])
             self.assertGreater(reviewed_observations, 0)
-            self.assertEqual(review_history, 1)
+            self.assertEqual(review_history, len(review_payload["pattern_ids"]) + 1)
+
+    def test_review_result_option_requires_completion(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            return_code, _, stderr = run_cli(
+                "--db",
+                str(Path(tmp) / "profile.sqlite3"),
+                "review",
+                "--result",
+                "hard",
+            )
+
+        self.assertEqual(return_code, 2)
+        self.assertIn("--result requires --complete", stderr)
 
 
 def run_cli(*args: str) -> tuple[int, str, str]:

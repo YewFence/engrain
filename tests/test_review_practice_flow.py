@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from typing import Any
 
+from engrain.db import DailyReviewCommitResult, DailyReviewScheduleResult
 from engrain.exporters import export_daily_review
 from engrain.practice import complete_practice, start_practice
 from engrain.review import complete_daily_review, generate_daily_review, prepare_daily_review
@@ -18,6 +19,7 @@ PATTERN = {
     "priority": 4.5,
     "trigger_count": 2,
     "event_ids": "11,12",
+    "due_at": "2026-05-07T12:00:00+00:00",
 }
 
 EVENT = {
@@ -30,32 +32,25 @@ EVENT = {
 class ReviewStoreStub:
     def __init__(self, patterns: list[dict[str, Any]]) -> None:
         self.patterns = patterns
-        self.review_queries: list[tuple[str | None, str | None]] = []
-        self.example_queries: list[tuple[int, str, str, int]] = []
+        self.review_queries: list[str] = []
+        self.example_queries: list[tuple[int, int]] = []
         self.reviewed: list[tuple[int, list[int]]] = []
-        self.cooldowns: list[tuple[int, str]] = []
+        self.scheduled: list[tuple[int, str]] = []
 
     def top_patterns_for_review(
         self,
-        start_at: str | None,
-        end_at: str | None,
+        due_before: str,
         limit: int,
     ) -> list[dict[str, Any]]:
-        self.review_queries.append((start_at, end_at))
-        expected = (
-            "2026-05-07T00:00:00+00:00",
-            "2026-05-08T00:00:00+00:00",
-        )
-        return self.patterns[:limit] if (start_at, end_at) == expected else []
+        self.review_queries.append(due_before)
+        return [pattern for pattern in self.patterns if pattern["due_at"] <= due_before][:limit]
 
-    def events_for_pattern_between(
+    def review_examples_for_pattern(
         self,
         pattern_id: int,
-        start_date: str,
-        end_date: str,
         limit: int,
     ) -> list[dict[str, str]]:
-        self.example_queries.append((pattern_id, start_date, end_date, limit))
+        self.example_queries.append((pattern_id, limit))
         return [EVENT]
 
     def mark_pattern_events_reviewed(
@@ -66,21 +61,26 @@ class ReviewStoreStub:
     ) -> None:
         self.reviewed.append((pattern_id, observation_ids))
 
-    def set_pattern_cooldown(self, pattern_id: int, cooldown_until: str) -> None:
-        self.cooldowns.append((pattern_id, cooldown_until))
-
     def complete_daily_review(
         self,
         items: Any,
-        cooldown_until: str,
-    ) -> tuple[int, ...]:
+        result: str,
+    ) -> DailyReviewCommitResult:
         completed: list[int] = []
+        schedules: list[DailyReviewScheduleResult] = []
         for pattern_id, observation_ids in items:
             selected = list(observation_ids)
             self.reviewed.append((pattern_id, selected))
-            self.cooldowns.append((pattern_id, cooldown_until))
+            self.scheduled.append((pattern_id, result))
             completed.extend(selected)
-        return tuple(completed)
+            schedules.append(
+                DailyReviewScheduleResult(
+                    pattern_id=pattern_id,
+                    result=result,
+                    next_due="2026-05-08T12:00:00+00:00",
+                )
+            )
+        return DailyReviewCommitResult(tuple(completed), tuple(schedules))
 
 
 class PracticeStoreStub:
@@ -117,10 +117,9 @@ class ReviewPracticeFlowTest(unittest.TestCase):
         markdown = generate_daily_review(store, day="2026-05-07", limit=3, timezone="UTC")
         self.assertIn("Can you help me fix this?", markdown)
         self.assertEqual(store.reviewed, [])
-        self.assertEqual(store.cooldowns, [])
         self.assertEqual(
             store.example_queries,
-            [(7, "2026-05-07T00:00:00+00:00", "2026-05-08T00:00:00+00:00", 2)],
+            [(7, 2)],
         )
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -133,17 +132,16 @@ class ReviewPracticeFlowTest(unittest.TestCase):
             )
             self.assertTrue(path.exists())
         self.assertEqual(store.reviewed, [])
-        self.assertEqual(store.cooldowns, [])
 
-    def test_empty_day_does_not_fall_back_to_other_dates(self) -> None:
+    def test_review_date_excludes_patterns_not_due_by_that_day(self) -> None:
         store = ReviewStoreStub([PATTERN])
 
-        markdown = generate_daily_review(store, day="2026-05-08", timezone="UTC")
+        markdown = generate_daily_review(store, day="2026-05-06", timezone="UTC")
 
-        self.assertIn("No learning events are ready for review yet.", markdown)
+        self.assertIn("No error patterns are due for review yet.", markdown)
         self.assertEqual(
             store.review_queries,
-            [("2026-05-08T00:00:00+00:00", "2026-05-09T00:00:00+00:00")],
+            ["2026-05-06T23:59:59.999999+00:00"],
         )
         self.assertEqual(store.example_queries, [])
 
@@ -151,12 +149,13 @@ class ReviewPracticeFlowTest(unittest.TestCase):
         store = ReviewStoreStub([PATTERN])
         draft = prepare_daily_review(store, day="2026-05-07", timezone="UTC")
 
-        completion = complete_daily_review(store, draft, cooldown_days=3)
+        completion = complete_daily_review(store, draft, result="hard")
 
         self.assertEqual(completion.pattern_ids, (7,))
         self.assertEqual(completion.event_ids, (11, 12))
         self.assertEqual(store.reviewed, [(7, [11, 12])])
-        self.assertEqual(len(store.cooldowns), 1)
+        self.assertEqual(store.scheduled, [(7, "hard")])
+        self.assertEqual(completion.next_due_by_pattern, ((7, "2026-05-08T12:00:00+00:00"),))
 
     def test_practice_start_and_completion_use_an_explicit_session_id(self) -> None:
         store = PracticeStoreStub()

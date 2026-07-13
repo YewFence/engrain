@@ -43,7 +43,7 @@ uv run engrain mcp-contract
 | `check_text` | 检查指定文本 |
 | `check_recent_user_english` | 检查最近一条用户英文 |
 | `recent_error_profile` | 获取近期错误画像 |
-| `daily_review` | 默认预览日复盘，可显式完成并设置冷却期 |
+| `daily_review` | 默认预览到期复习队列，可显式完成并更新 FSRS |
 | `short_practice` | 生成短陪练 |
 | `complete_practice` | 按 `session_id` 完成一次短陪练并记录 FSRS 结果 |
 | `export_markdown` | 导出 Markdown |
@@ -52,7 +52,7 @@ uv run engrain mcp-contract
 
 ## 状态变更边界
 
-`daily_review` 默认是只读预览。只有请求显式传入 `complete: true` 时，服务实现才应完成这份实际生成的复盘；`cooldown_days` 只在完成时用于设置冷却期。
+`daily_review` 默认是只读预览。只有请求显式传入 `complete: true` 时，服务实现才应完成这份实际生成的复盘；`result` 使用 FSRS 的 `again`、`hard`、`good`、`easy` 四档，默认是 `good`。
 
 `short_practice` 只负责创建练习并返回不透明的 `session_id`，不接受 `result`，也不会在创建时猜测练习结果。完成后应调用：
 

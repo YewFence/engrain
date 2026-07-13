@@ -113,7 +113,7 @@ uv run engrain --language-tool-url http://localhost:8081 analyze
 输出中出现。
 
 ```text
-No learning events are ready for review yet.
+No error patterns are due for review yet.
 ```
 
 可能原因如下。
@@ -123,7 +123,7 @@ No learning events are ready for review yet.
 | 没有保存输入 | 先运行 `import` 或 `check-text TEXT --save`；默认 `check-text` 只预览 |
 | 没有分析输入 | 运行 `analyze` |
 | 没有高价值事件 | 换用更典型的样例或 OpenAI 分析器 |
-| 模式在冷却期 | 等冷却期结束，或查看周复盘和表达手册 |
+| pattern 尚未到期 | 查看 Markdown 中的 `Due`，或稍后再运行；不要手工篡改 FSRS 状态 |
 
 ## practice 没有目标
 

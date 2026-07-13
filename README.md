@@ -125,11 +125,12 @@ uv run engrain stats
 
 ### 6. 日复盘
 
-`review` 会按系统 IANA 本地时区挑出当天最值得关注的 2~3 个错误模式并打印 Markdown 复盘报告。默认只是预览；确认完成后再显式更新状态并进入 3 天冷却期：
+`review` 会从 FSRS 已到期的错误模式中挑出最值得关注的 2~3 个，并配上最近的真实例句。默认只是预览；确认完成后会按 `good` 更新 FSRS，也可以显式选择其他结果：
 
 ```bash
 uv run engrain review
 uv run engrain review --complete
+uv run engrain review --complete --result hard
 ```
 
 如果只想导出文件不修改状态，用 `export-daily`。
@@ -170,8 +171,8 @@ uv run engrain export-handbook
 | `engrain analyze --limit 100` | 分析待处理文本，生成学习事件 |
 | `engrain check-text TEXT` | 临时分析一段英文，不保存 |
 | `engrain check-text TEXT --save` | 分析并保存这次真实出现 |
-| `engrain review --date YYYY-MM-DD` | 预览日复盘，不修改状态 |
-| `engrain review --date YYYY-MM-DD --complete` | 完成日复盘并进入冷却期 |
+| `engrain review --date YYYY-MM-DD` | 预览截至该日期已到期的复习队列 |
+| `engrain review --complete --result good` | 完成日复盘并更新 FSRS 调度 |
 | `engrain weekly-stats --week YYYY-MM-DD` | 输出周统计 JSON |
 | `engrain weekly-review --week YYYY-MM-DD` | 生成周复盘 |
 | `engrain practice --rounds 4` | 生成一次短陪练 |
@@ -222,7 +223,6 @@ uv run engrain --analyzer openai analyze
 | `ENGRAIN_DB` | SQLite 数据库路径 |
 | `ENGRAIN_EXPORT_DIR` | Markdown 导出目录 |
 | `ENGRAIN_LANGUAGE_TOOL_URL` | LanguageTool 服务地址 |
-| `ENGRAIN_REVIEW_COOLDOWN_DAYS` | 日复盘冷却天数，默认 `3` |
 | `ENGRAIN_TIMEZONE` | 日/周边界使用的 IANA 时区，默认自动检测系统时区 |
 
 也可以用命令行参数：

@@ -78,10 +78,10 @@ uv run engrain import --loader opencode --path ~/.local/share/opencode/opencode.
 
 如果原始记录没有消息时间（比如普通文本日志），系统会退回用文件修改时间。同一文件里的多个片段会用同一个文件修改时间。
 
-日复盘和周统计会先按配置的 IANA 时区，把本地日/周边界转换成 UTC 半开区间，再按 observation 的真实发生时间过滤。所以如果你今天分析了当地 4 月 30 号的记录，它仍然归到当地 4 月 30 号：
+周统计仍按 observation 的真实发生时间归档，所以今天分析的当地 4 月 30 日记录仍计入当时的周统计。日复盘则独立使用 FSRS 到期队列：历史错误只要已经到期，就可以进入今天的复习内容，不需要伪装成今天发生。
 
 ```bash
-uv run engrain review --date 2026-04-30
+uv run engrain review
 ```
 
 默认使用系统 IANA 时区，也可以显式覆盖；全局参数要写在子命令前：

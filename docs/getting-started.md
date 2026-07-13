@@ -153,12 +153,15 @@ uv run engrain stats
 uv run engrain review
 ```
 
-`review` 会挑出当天优先级最高的 2~3 个错误模式，生成 Markdown 复盘报告（含原句、自然表达、来源摘要和练习建议）。默认只是预览，不会修改学习状态。
+`review` 会挑出当前已经到期、优先级最高的 2~3 个错误模式，配上最近的真实例句并生成 Markdown 复盘报告。默认只是预览，不会修改学习状态。
 
-确认自己已经完成这份复盘后，再显式更新状态并进入 3 天冷却期：
+已经排到未来的 pattern 如果再次出现真实错误，会立即重新到期；完成复习后，再由 FSRS 根据评分计算下一次时间。
+
+确认自己已经完成这份复盘后，再显式更新 FSRS 状态。默认结果是 `good`，也可以选择 `again`、`hard` 或 `easy`：
 
 ```bash
 uv run engrain review --complete
+uv run engrain review --complete --result hard
 ```
 
 只想导出文件、不改数据库状态的话，用 `export-daily`：
@@ -181,7 +184,7 @@ uv run engrain practice-result --session-id 42 --result good
 
 下次复习时间由官方 `fsrs` 6.x 调度器根据 `again`、`hard`、`good` 或 `easy` 计算；模式优先级只影响选题顺序，不会污染 FSRS 记忆状态。
 
-如果没有启动短陪练，只是完成了一次独立复习，仍可以使用 `review-result --pattern-id 1 --result good`。
+`review --complete` 会一次更新本次展示的全部 pattern；如果想给其中某个 pattern 单独评分，仍可以使用 `review-result --pattern-id 1 --result good`。
 
 ## 第八步：导出文件
 

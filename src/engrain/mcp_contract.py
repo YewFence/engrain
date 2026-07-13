@@ -114,7 +114,7 @@ def contract() -> dict[str, Any]:
                     "date": "YYYY-MM-DD optional",
                     "limit": "integer optional default 3",
                     "complete": "boolean optional default false",
-                    "cooldown_days": "integer optional default 3; used only when complete is true",
+                    "result": "again|hard|good|easy optional default good; used only when complete is true",
                 },
                 "response": {
                     "markdown": "string with generated marker",
@@ -122,9 +122,10 @@ def contract() -> dict[str, Any]:
                     "pattern_ids": "integer[]",
                     "observation_ids": "integer[]",
                     "completed": "boolean",
-                    "cooldown_until": "ISO-8601 string or null",
+                    "result": "again|hard|good|easy or null",
+                    "next_due_by_pattern": "map of pattern ID to ISO-8601 due time",
                 },
-                "errors": ["NO_EVENTS"],
+                "errors": ["NO_DUE_PATTERNS"],
                 "privacy": "Examples in the review are sanitized and limited to the selected patterns.",
             },
             {
@@ -278,7 +279,11 @@ def _attach_json_schemas(spec: dict[str, Any]) -> None:
                     "date": {"type": "string", "format": "date"},
                     "limit": {"type": "integer", "minimum": 1, "default": 3},
                     "complete": {"type": "boolean", "default": False},
-                    "cooldown_days": {"type": "integer", "minimum": 0, "default": 3},
+                    "result": {
+                        "type": "string",
+                        "enum": ["again", "hard", "good", "easy"],
+                        "default": "good",
+                    },
                 },
             ),
             _object_schema(
@@ -297,9 +302,13 @@ def _attach_json_schemas(spec: dict[str, Any]) -> None:
                         "items": {"type": "integer"},
                     },
                     "completed": {"type": "boolean"},
-                    "cooldown_until": {
+                    "result": {
                         "type": ["string", "null"],
-                        "format": "date-time",
+                        "enum": ["again", "hard", "good", "easy", None],
+                    },
+                    "next_due_by_pattern": {
+                        "type": "object",
+                        "additionalProperties": {"type": "string", "format": "date-time"},
                     },
                 },
                 required=[
@@ -308,7 +317,8 @@ def _attach_json_schemas(spec: dict[str, Any]) -> None:
                     "pattern_ids",
                     "observation_ids",
                     "completed",
-                    "cooldown_until",
+                    "result",
+                    "next_due_by_pattern",
                 ],
             ),
         ),

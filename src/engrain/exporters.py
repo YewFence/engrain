@@ -30,7 +30,7 @@ def export_daily_review(
     review_day = normalize_day(day, timezone=timezone)
     content = generate_daily_review(
         store,
-        day=review_day,
+        day=day,
         limit=limit,
         timezone=timezone,
     )

@@ -4,7 +4,7 @@
 
 ## 日复盘
 
-`review` 会输出当天最值得关注的 2~3 个错误模式，把复盘 Markdown 打印到终端。默认只是预览，不会修改数据库里的复盘状态：
+`review` 会从 FSRS 已到期的 active pattern 中输出最值得关注的 2~3 个，把复盘 Markdown 打印到终端。默认只是预览，不会修改数据库里的复盘状态：
 
 ```bash
 uv run engrain review
@@ -22,9 +22,11 @@ uv run engrain review --date 2026-05-07
 uv run engrain review --limit 3
 ```
 
-日复盘只查目标本地日期的 occurrence observations。如果那天没有可复盘的内容，会显示暂无事件，不会把其他日期的记录混进来。未传 `--date` 时，默认使用系统 IANA 时区里的“今天”。
+日复盘不再要求错误发生在当天。pattern 是否进入队列由 FSRS `due_at` 决定；每个 pattern 优先展示最近且尚未复习的 observation，没有新 observation 时则回看最近的历史例句。
 
-数据库时间仍统一保存为 UTC。Engrain 会把目标本地日期的起止午夜分别换算为 UTC，并用半开区间 `[start, end)` 查询，因此跨时区或夏令时切换不会把边界 observation 算进错误日期。可以用全局参数或环境变量覆盖时区：
+如果一个尚未到期的 pattern 又出现了新的真实错误，Engrain 会把它的 `due_at` 提前到当前时刻，让它重新进入队列；既有 stability 和 difficulty 会保留，直到你完成复习并给出新评分。
+
+未传 `--date` 时，以当前时刻作为到期截止点。显式指定日期时，以该 IANA 本地日期的最后一刻作为截止点，适合预览或导出「截至那一天已经到期」的队列。可以用全局参数或环境变量覆盖时区：
 
 ```bash
 uv run engrain --timezone Asia/Shanghai review
@@ -35,23 +37,24 @@ ENGRAIN_TIMEZONE=America/New_York uv run engrain review --date 2026-05-07
 
 ```bash
 uv run engrain review --complete
-uv run engrain review --date 2026-05-07 --complete
+uv run engrain review --complete --result hard
 ```
 
 ### 复盘内容
 
-日复盘是 Markdown 文本，包含生成标记、日期、生成时间、错误模式、真实例句、自然表达、公开来源摘要和下一步练习建议。公开摘要采用 `provider#短指纹` 格式，不包含完整本地路径；旧数据库里的旧版来源字符串也会在渲染时转换。
+日复盘是 Markdown 文本，包含生成标记、日期、生成时间、pattern ID、FSRS 到期时间、错误模式、最近真实例句、自然表达、公开来源摘要和下一步练习建议。公开摘要采用 `provider#短指纹` 格式，不包含完整本地路径；旧数据库里的旧版来源字符串也会在渲染时转换。
 
 预览不会触发任何状态更新。只有 `review --complete` 才会对这次实际展示的内容执行：
 
 | 行为 | 说明 |
 | --- | --- |
-| 标记已复盘 | 仅把这份复盘草稿中列出的 `learning_observations` 设为已复盘，不波及同一模式的其他历史 occurrence |
-| 设置冷却期 | 默认 3 天内不再重复出现 |
+| 标记新证据 | 把草稿选中的尚未复习 `learning_observations` 设为已复习 |
+| 记录结果 | 默认按 `good`，或使用 `--result` 指定 FSRS 的四档评分 |
+| 更新调度 | 在同一事务中写入 review history，并更新 stability、difficulty、card state 和下一次 `due_at` |
 
-冷却期由 `AppConfig.review_cooldown_days` 控制，可以通过 `ENGRAIN_REVIEW_COOLDOWN_DAYS` 设置为大于等于 `0` 的整数。
+日复盘不再设置固定天数的冷却期，因为固定冷却会覆盖 FSRS 的 learning/relearning 间隔。旧数据库里已有的 cooldown 会继续生效到原定时间；下一次完成复盘时会清除。
 
-如果想把同样的内容写入文件，用 `export-daily`。导出永远是纯读取操作，不会标记事件，也不会设置冷却期：
+如果想把同样的内容写入文件，用 `export-daily`。导出永远是纯读取操作，不会标记 observation 或推进 FSRS：
 
 ```bash
 uv run engrain export-daily
@@ -171,4 +174,4 @@ uv run engrain practice --rounds 4
 uv run engrain practice-result --session-id SESSION_ID --result good
 ```
 
-如果复盘显示「暂无事件」，通常是因为还没有导入合格英文、还没有执行 `analyze`，或者错误模式正在冷却期内。
+如果复盘显示没有到期 pattern，通常是因为还没有导入并分析出高价值错误，或者现有 pattern 的下一次 `due_at` 尚未到达。

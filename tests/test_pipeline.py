@@ -6,6 +6,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from sqlalchemy import select
+
 from engrain.analyze import analyze_input
 from engrain.db import Store
 from engrain.exporters import export_handbook
@@ -18,7 +20,8 @@ from engrain.llm import (
 )
 from engrain.loaders import get_loader
 from engrain.mcp_contract import contract
-from engrain.orm import LearningObservationModel, SourceOccurrenceModel
+from engrain.models import InputRecord
+from engrain.orm import LearningObservationModel, ReviewStateModel, SourceOccurrenceModel
 from engrain.precheck import Prechecker
 from engrain.practice import generate_practice
 from engrain.review import complete_daily_review, generate_daily_review, prepare_daily_review
@@ -311,7 +314,40 @@ class PipelineTest(unittest.TestCase):
                 ]
                 self.assertGreaterEqual(len(reviewed_events), 1)
                 second_review = generate_daily_review(store, limit=3)
-                self.assertIn("No learning events are ready for review yet.", second_review)
+                self.assertIn("No error patterns are due for review yet.", second_review)
+                with store.session_factory.begin() as session:
+                    states = list(
+                        session.scalars(
+                            select(ReviewStateModel).where(
+                                ReviewStateModel.object_id.in_(completion.pattern_ids)
+                            )
+                        )
+                    )
+                    for state in states:
+                        state.due_at = "2000-01-01T00:00:00+00:00"
+                repeated_draft = prepare_daily_review(store, limit=3)
+                self.assertTrue(repeated_draft.items)
+                self.assertTrue(all(not item.observation_ids for item in repeated_draft.items))
+                self.assertIn("I have", repeated_draft.markdown)
+                repeated_completion = complete_daily_review(store, repeated_draft, result="hard")
+                self.assertEqual(repeated_completion.observation_ids, ())
+                self.assertTrue(repeated_completion.next_due_by_pattern)
+                repeated_occurrence = prepare_input(
+                    InputRecord(
+                        source_type="codex",
+                        source_id="new-occurrence-after-review",
+                        source_path="/tmp/new-occurrence.jsonl",
+                        session_id="new-session",
+                        created_at="2026-07-14T12:00:00+00:00",
+                        text="i has a problem in my local.",
+                    )
+                )
+                assert repeated_occurrence is not None
+                reingested = store.ingest_input(repeated_occurrence)
+                self.assertFalse(reingested.content_created)
+                reactivated_draft = prepare_daily_review(store, limit=3)
+                self.assertTrue(reactivated_draft.items)
+                self.assertTrue(all(item.observation_ids for item in reactivated_draft.items))
                 handbook_path = export_handbook(store, Path(tmp) / "exports")
                 handbook = handbook_path.read_text(encoding="utf-8")
                 self.assertIn(GENERATED_MARKER, handbook)

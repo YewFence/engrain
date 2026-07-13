@@ -40,6 +40,7 @@ class LegacySourceStore:
         "severity": 4,
         "trigger_count": 2,
         "event_ids": [11],
+        "due_at": "2026-07-10T00:00:00+00:00",
     }
     event = {
         "id": 11,
@@ -50,21 +51,18 @@ class LegacySourceStore:
 
     def top_patterns_for_review(
         self,
-        start_at: str | None,
-        end_at: str | None,
+        due_before: str,
         limit: int,
     ) -> list[dict[str, object]]:
-        del start_at, end_at, limit
+        del due_before, limit
         return [dict(self.pattern)]
 
-    def events_for_pattern_between(
+    def review_examples_for_pattern(
         self,
         pattern_id: int,
-        start_date: str,
-        end_date: str,
         limit: int,
     ) -> list[dict[str, object]]:
-        del pattern_id, start_date, end_date, limit
+        del pattern_id, limit
         return [dict(self.event)]
 
     def all_patterns(self, limit: int) -> list[dict[str, object]]:

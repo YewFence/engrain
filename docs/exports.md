@@ -48,11 +48,11 @@ uv run engrain export-daily --date 2026-05-07
 daily-review-YYYY-MM-DD.md
 ```
 
-内容包括日期、生成时间、重点错误模式、真实例句、自然版本、公开来源摘要和下一步练习建议。来源以 `provider#短指纹` 显示，不包含完整本地路径。
+内容包括日期、生成时间、FSRS 已到期的重点错误模式、最近真实例句、自然版本、公开来源摘要和下一步练习建议。来源以 `provider#短指纹` 显示，不包含完整本地路径。
 
-文件名和内容中的日期按配置的 IANA 本地时区计算。数据库仍保存 UTC；导出时会把本地日期转换成 UTC 半开区间。可以使用全局 `--timezone Asia/Shanghai` 或 `ENGRAIN_TIMEZONE` 覆盖系统时区。
+文件名和内容中的日期按配置的 IANA 本地时区计算。默认导出当前已到期队列；显式传 `--date` 时，导出截至该本地日期末已经到期的队列。可以使用全局 `--timezone Asia/Shanghai` 或 `ENGRAIN_TIMEZONE` 覆盖系统时区。
 
-日复盘导出是纯读取操作：它不会把事件标记为已复盘，也不会设置错误模式的冷却期。需要在实际完成复盘后推进状态时，请使用 `review --complete`。
+日复盘导出是纯读取操作：它不会把 observation 标记为已复习，也不会推进 FSRS。需要在实际完成复盘后推进状态时，请使用 `review --complete`，必要时通过 `--result` 指定评分。
 
 ## 周复盘导出
 
