@@ -113,7 +113,7 @@ occurrence、observation、analysis 和 review 时间统一以 UTC 持久化。�
 
 ## OpenAI 兼容分析器
 
-OpenAI 分析器使用官方 OpenAI Python SDK，把脱敏文本、公开来源摘要和候选问题发送到 OpenAI-compatible Chat Completions 接口。默认请求为非流式，并使用 `response_format={"type": "json_object"}`。完整的 occurrence 来源路径仅保存在本地；发送前整个请求还会递归过滤意外残留在嵌套字段中的绝对本地路径。
+OpenAI 分析器使用官方 OpenAI Python SDK，把脱敏文本、公开来源摘要和候选问题发送到 OpenAI-compatible Chat Completions 接口。请求使用流式 JSON mode 和 `response_format={"type": "json_object"}`，客户端拼接 `delta.content` 后再解析完整对象。完整的 occurrence 来源路径仅保存在本地；发送前整个请求还会递归过滤意外残留在嵌套字段中的绝对本地路径。
 
 请求中只包含当前输入和候选问题，不包含全量历史记录。
 

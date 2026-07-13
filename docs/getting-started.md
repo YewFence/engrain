@@ -55,6 +55,15 @@ export OPENAI_MODEL="gpt-4.1-mini"
 uv run engrain --analyzer openai check-text "Can you help me to fix this issue in my local?"
 ```
 
+使用 DeepSeek 等 OpenAI-compatible 服务时，再通过 `OPENAI_BASE_URL` 指定接口地址：
+
+```bash
+export OPENAI_API_KEY="..."
+export OPENAI_MODEL="deepseek-v4-pro"
+export OPENAI_BASE_URL="https://api.deepseek.com"
+uv run engrain --analyzer openai check-text "Can you help me to fix this issue in my local?"
+```
+
 也可以通过 `ENGRAIN_ANALYZER` 持续启用：
 
 ```bash
@@ -62,7 +71,9 @@ export ENGRAIN_ANALYZER="openai"
 uv run engrain check-text "Can you help me to fix this issue in my local?"
 ```
 
-仅设置模型变量不会自动联网，默认分析器仍然是 `local`。OpenAI 分析器使用官方 Python SDK，以非流式 Chat Completions JSON mode 获取结果。
+仅设置模型变量不会自动联网，默认分析器仍然是 `local`。OpenAI 分析器使用官方 Python SDK，以流式 Chat Completions JSON mode 获取结果；流式内容会在本地拼接完成后再进行 JSON 校验。
+
+批量运行 `analyze` 时，Engrain 会在 stderr 中显示总条数、当前输入、单条耗时和完成情况。收到首个响应 chunk 时会立即记录；之后每 15 秒输出一次心跳，显示累计 chunk 数和最近一次流式活动时间。最终汇总 JSON 仍单独写到 stdout。
 
 OpenAI 分析器只会发送脱敏后的用户文本、候选问题和 `provider#短指纹` 形式的公开来源摘要，不会上传完整聊天历史或本地文件路径。
 

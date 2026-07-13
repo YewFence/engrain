@@ -64,7 +64,9 @@ ENGRAIN_ANALYZER=openai uv run engrain analyze
 
 ## OpenAI 兼容分析器
 
-OpenAI 分析器使用官方 OpenAI Python SDK 调用 Chat Completions。默认请求是非流式的，并设置 `response_format={"type": "json_object"}`，要求模型返回 JSON 对象。这里选择 JSON mode 是为了兼容 OpenAI-compatible 网关；返回对象仍会由 Engrain 校验为包含 `events` 数组的结构。
+OpenAI 分析器使用官方 OpenAI Python SDK 流式调用 Chat Completions，并设置 `response_format={"type": "json_object"}`，要求模型返回 JSON 对象。Engrain 会在本地拼接 `delta.content`，流结束后再校验为包含 `events` 数组的结构。
+
+批量 `analyze` 会将进度日志写到 stderr，包括待处理总数、当前输入、首个响应 chunk、完成耗时和错误信息。等待期间每 15 秒输出一次心跳；收到过流式数据后，心跳还会显示累计 chunk 数与最近一次 chunk 距今时间。命令完成后的汇总 JSON 单独写到 stdout，因此重定向或脚本解析 stdout 时不会混入日志。
 
 ```bash
 export OPENAI_API_KEY="..."

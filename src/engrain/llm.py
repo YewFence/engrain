@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
 from openai import APIError, OpenAI
 
@@ -27,9 +27,19 @@ class OpenAIChatAnalyzer:
     def __init__(self, config: OpenAIAnalyzerConfig):
         self.config = config
 
-    def analyze(self, input_row: Any, candidate_rows: list[Any]) -> list[LearningEvent]:
+    def analyze(
+        self,
+        input_row: Any,
+        candidate_rows: list[Any],
+        *,
+        on_stream_activity: Callable[[], None] | None = None,
+    ) -> list[LearningEvent]:
         payload = self._request_payload(input_row, candidate_rows)
-        data = post_openai_chat_completions(self.config, payload)
+        data = post_openai_chat_completions(
+            self.config,
+            payload,
+            on_stream_activity=on_stream_activity,
+        )
         content = first_message_content(data)
         parsed = parse_json_object(content)
         events = parsed.get("events")
@@ -50,7 +60,7 @@ class OpenAIChatAnalyzer:
         payload = {
             "model": self.config.model,
             "temperature": 0.2,
-            "stream": False,
+            "stream": True,
             "response_format": {"type": "json_object"},
             "messages": [
                 {
@@ -66,10 +76,19 @@ class OpenAIChatAnalyzer:
         return sanitize_outbound_payload(payload)
 
 
-def post_openai_chat_completions(config: OpenAIAnalyzerConfig, payload: dict[str, Any]) -> dict[str, Any]:
+def post_openai_chat_completions(
+    config: OpenAIAnalyzerConfig,
+    payload: dict[str, Any],
+    *,
+    on_stream_activity: Callable[[], None] | None = None,
+) -> dict[str, Any]:
     payload = sanitize_outbound_payload(payload)
     if payload.get("stream"):
-        return stream_openai_chat_completions(config, payload)
+        return stream_openai_chat_completions(
+            config,
+            payload,
+            on_stream_activity=on_stream_activity,
+        )
     try:
         with OpenAI(
             api_key=config.api_key,
@@ -82,7 +101,12 @@ def post_openai_chat_completions(config: OpenAIAnalyzerConfig, payload: dict[str
         raise LLMAnalyzerError(f"OpenAI analyzer request failed: {exc}") from exc
 
 
-def stream_openai_chat_completions(config: OpenAIAnalyzerConfig, payload: dict[str, Any]) -> dict[str, Any]:
+def stream_openai_chat_completions(
+    config: OpenAIAnalyzerConfig,
+    payload: dict[str, Any],
+    *,
+    on_stream_activity: Callable[[], None] | None = None,
+) -> dict[str, Any]:
     payload = sanitize_outbound_payload(payload)
     payload["stream"] = True
     chunks: list[str] = []
@@ -95,6 +119,8 @@ def stream_openai_chat_completions(config: OpenAIAnalyzerConfig, payload: dict[s
         ) as client:
             stream = client.chat.completions.create(**payload)
             for chunk in stream:
+                if on_stream_activity is not None:
+                    on_stream_activity()
                 if not chunk.choices:
                     continue
                 choice = chunk.choices[0]

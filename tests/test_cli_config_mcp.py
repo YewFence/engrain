@@ -10,10 +10,11 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from threading import Event
 import unittest
 from unittest.mock import patch
 
-from engrain.cli import main
+from engrain.cli import LOGGER, analysis_heartbeat, main
 from engrain.config import AppConfig, default_data_home
 from engrain.mcp_contract import contract
 
@@ -158,6 +159,47 @@ class MCPContractTest(unittest.TestCase):
 
 
 class CLITest(unittest.TestCase):
+    def test_analyze_reports_progress_without_polluting_json_output(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "profile.sqlite3"
+            source_path = Path(tmp) / "session.jsonl"
+            source_path.write_text(
+                json.dumps({"role": "user", "content": SAMPLE_TEXT}) + "\n",
+                encoding="utf-8",
+            )
+            import_code, _, import_stderr = run_cli(
+                "--db",
+                str(db_path),
+                "import",
+                "--loader",
+                "codex",
+                "--path",
+                str(source_path),
+            )
+            self.assertEqual(import_code, 0, import_stderr)
+
+            return_code, stdout, stderr = run_cli(
+                "--db",
+                str(db_path),
+                "analyze",
+                "--limit",
+                "1",
+            )
+
+            self.assertEqual(return_code, 0, stderr)
+            self.assertEqual(json.loads(stdout)["analyzed_contents"], 1)
+            self.assertIn("INFO Analyzing 1 pending input(s) with the local analyzer", stderr)
+            self.assertRegex(stderr, r"INFO \[1/1\] input \d+: analysis started")
+            self.assertRegex(stderr, r"INFO \[1/1\] input \d+: completed in \d+\.\ds")
+
+    def test_openai_analysis_heartbeat_logs_while_waiting(self) -> None:
+        heartbeat_seen = Event()
+        config = AppConfig(analyzer="openai", openai_timeout_seconds=600.0)
+
+        with patch.object(LOGGER, "info", side_effect=lambda *_args, **_kwargs: heartbeat_seen.set()):
+            with analysis_heartbeat("[1/1] input 7", config, interval_seconds=0.001):
+                self.assertTrue(heartbeat_seen.wait(timeout=1.0))
+
     def test_invalid_cli_timezone_is_an_input_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             db_path = Path(tmp) / "profile.sqlite3"

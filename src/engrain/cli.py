@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 from dataclasses import asdict, is_dataclass
 import hashlib
 import json
+import logging
 import sys
+from threading import Event, Lock, Thread
+from time import monotonic
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Iterator
 
 from .analyze import analyze_input
 from .config import AppConfig
@@ -25,19 +29,46 @@ from .scheduler import schedule_review
 from .weekly import generate_weekly_review, weekly_stats_json
 
 
+OPENAI_HEARTBEAT_INTERVAL_SECONDS = 15.0
+LOGGER = logging.getLogger("engrain")
+
+
+class OpenAIStreamActivity:
+    def __init__(self, prefix: str):
+        self.prefix = prefix
+        self.started_at = monotonic()
+        self._lock = Lock()
+        self._chunk_count = 0
+        self._last_chunk_at: float | None = None
+
+    def record(self) -> None:
+        received_at = monotonic()
+        with self._lock:
+            self._chunk_count += 1
+            chunk_count = self._chunk_count
+            self._last_chunk_at = received_at
+        if chunk_count == 1:
+            LOGGER.info("%s: first response chunk received after %.1fs", self.prefix, received_at - self.started_at)
+
+    def snapshot(self) -> tuple[int, float | None]:
+        with self._lock:
+            return self._chunk_count, self._last_chunk_at
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    configure_logging()
     try:
         config = AppConfig.from_args(
-            args.db,
-            args.export_dir,
-            args.language_tool_url,
-            args.analyzer,
-            args.openai_base_url,
-            args.openai_model,
-            args.openai_timeout,
-            args.timezone,
+            db_path=args.db,
+            export_dir=args.export_dir,
+            language_tool_url=args.language_tool_url,
+            analyzer=args.analyzer,
+            openai_base_url=args.openai_base_url,
+            openai_model=args.openai_model,
+            openai_timeout_seconds=args.openai_timeout,
+            timezone=args.timezone,
         )
         return args.func(args, config)
     except LoaderError as exc:
@@ -214,23 +245,60 @@ def cmd_analyze(args: argparse.Namespace, config: AppConfig) -> int:
         observations_count = 0
         failed = 0
         spec = analysis_spec(config)
-        for input_row in store.pending_inputs(limit=args.limit):
+        pending_inputs = store.pending_inputs(limit=args.limit)
+        total = len(pending_inputs)
+        if total:
+            LOGGER.info("Analyzing %d pending input(s) with the %s analyzer", total, config.analyzer)
+        else:
+            LOGGER.info("No pending inputs to analyze")
+        for index, input_row in enumerate(pending_inputs, start=1):
             input_id = int(input_row["id"])
             claim = store.claim_analysis(input_id, spec)
             if not claim.should_execute:
                 continue
+            prefix = f"[{index}/{total}] input {input_id}"
+            started_at = monotonic()
+            stream_activity: OpenAIStreamActivity | None = None
+            LOGGER.info("%s: analysis started", prefix)
             try:
                 issues = prechecker.check(input_row["text"], input_id)
-                events = analyze_with_config(config, input_row, issues)
+                if config.analyzer == "openai":
+                    stream_activity = OpenAIStreamActivity(prefix)
+                with analysis_heartbeat(prefix, config, stream_activity=stream_activity):
+                    events = analyze_with_config(
+                        config,
+                        input_row,
+                        issues,
+                        on_stream_activity=stream_activity.record if stream_activity is not None else None,
+                    )
                 committed = store.complete_analysis(claim.run_id, input_id, issues, events)
             except Exception as exc:
                 store.fail_analysis(claim.run_id, str(exc))
                 failed += 1
+                LOGGER.error("%s: failed after %.1fs: %s", prefix, monotonic() - started_at, exc)
                 raise
             candidates_count += committed.candidate_count
             events_count += committed.event_count
             observations_count += committed.observation_count
             analyzed += 1
+            if stream_activity is None:
+                LOGGER.info(
+                    "%s: completed in %.1fs (candidates=%d, events=%d)",
+                    prefix,
+                    monotonic() - started_at,
+                    committed.candidate_count,
+                    committed.event_count,
+                )
+            else:
+                chunk_count, _last_chunk_at = stream_activity.snapshot()
+                LOGGER.info(
+                    "%s: completed in %.1fs (stream_chunks=%d, candidates=%d, events=%d)",
+                    prefix,
+                    monotonic() - started_at,
+                    chunk_count,
+                    committed.candidate_count,
+                    committed.event_count,
+                )
         print(
             json.dumps(
                 {
@@ -248,7 +316,13 @@ def cmd_analyze(args: argparse.Namespace, config: AppConfig) -> int:
         store.close()
 
 
-def analyze_with_config(config: AppConfig, input_row: object, candidates: list[object]) -> list[object]:
+def analyze_with_config(
+    config: AppConfig,
+    input_row: object,
+    candidates: list[object],
+    *,
+    on_stream_activity: Callable[[], None] | None = None,
+) -> list[object]:
     if config.analyzer == "local":
         return analyze_input(input_row, candidates)
     if config.analyzer != "openai":
@@ -265,7 +339,7 @@ def analyze_with_config(config: AppConfig, input_row: object, candidates: list[o
             timeout_seconds=config.openai_timeout_seconds,
         )
     )
-    return analyzer.analyze(input_row, candidates)
+    return analyzer.analyze(input_row, candidates, on_stream_activity=on_stream_activity)
 
 
 def cmd_review(args: argparse.Namespace, config: AppConfig) -> int:
@@ -351,6 +425,60 @@ def weekly_openai_config(renderer: str, config: AppConfig) -> OpenAIAnalyzerConf
         base_url=config.openai_base_url,
         timeout_seconds=config.openai_timeout_seconds,
     )
+
+
+@contextmanager
+def analysis_heartbeat(
+    prefix: str,
+    config: AppConfig,
+    *,
+    stream_activity: OpenAIStreamActivity | None = None,
+    interval_seconds: float | None = None,
+) -> Iterator[None]:
+    if config.analyzer != "openai":
+        yield
+        return
+
+    interval = interval_seconds if interval_seconds is not None else OPENAI_HEARTBEAT_INTERVAL_SECONDS
+    stopped = Event()
+    started_at = monotonic()
+
+    def report_waiting() -> None:
+        while not stopped.wait(interval):
+            elapsed = monotonic() - started_at
+            chunk_count, last_chunk_at = stream_activity.snapshot() if stream_activity is not None else (0, None)
+            if last_chunk_at is None:
+                LOGGER.info(
+                    "%s: waiting for the first response chunk after %.1fs (request timeout=%gs)",
+                    prefix,
+                    elapsed,
+                    config.openai_timeout_seconds,
+                )
+            else:
+                LOGGER.info(
+                    "%s: response stream active after %.1fs (%d chunks, last chunk %.1fs ago)",
+                    prefix,
+                    elapsed,
+                    chunk_count,
+                    monotonic() - last_chunk_at,
+                )
+
+    reporter = Thread(target=report_waiting, name="engrain-openai-heartbeat", daemon=True)
+    reporter.start()
+    try:
+        yield
+    finally:
+        stopped.set()
+        reporter.join(timeout=1.0)
+
+
+def configure_logging() -> None:
+    LOGGER.handlers.clear()
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S"))
+    LOGGER.addHandler(handler)
+    LOGGER.setLevel(logging.INFO)
+    LOGGER.propagate = False
 
 
 def cmd_practice(args: argparse.Namespace, config: AppConfig) -> int:

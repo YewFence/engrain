@@ -62,7 +62,7 @@ export OPENAI_MODEL="gpt-4.1-mini"
 uv run engrain --analyzer openai analyze
 ```
 
-如果使用兼容服务，检查 `OPENAI_BASE_URL` 是否是该服务要求的 API 根地址，通常以 `/v1` 结尾。Engrain 通过官方 OpenAI Python SDK 调用 Chat Completions，默认使用非流式 JSON mode。
+如果使用兼容服务，检查 `OPENAI_BASE_URL` 是否是该服务要求的 API 根地址，通常以 `/v1` 结尾。Engrain 通过官方 OpenAI Python SDK 流式调用 Chat Completions，并在本地拼接和校验 JSON。
 
 ```bash
 export OPENAI_BASE_URL="https://your-compatible-endpoint/v1"
@@ -72,6 +72,28 @@ export OPENAI_BASE_URL="https://your-compatible-endpoint/v1"
 
 ```bash
 uv run engrain --analyzer local analyze
+```
+
+## analyze 看起来一直没有完成
+
+`analyze` 会逐条处理待分析输入，OpenAI-compatible 分析器当前不会并发发送请求。运行时 stderr 会显示批次总数和当前进度；收到首个响应 chunk 时会立即记录，之后每 15 秒输出一次心跳。心跳中的累计 chunk 数持续增长，说明模型仍在输出；如果始终没有首 chunk，则可能仍在排队、推理首 token，或等待上游响应。
+
+先用一条输入验证 endpoint、模型和返回格式：
+
+```bash
+uv run engrain --analyzer openai analyze --limit 1
+```
+
+默认 OpenAI 请求超时为 600 秒，也可以通过全局参数覆盖。这个参数必须写在 `analyze` 子命令之前：
+
+```bash
+uv run engrain --analyzer openai --openai-timeout 180 analyze --limit 1
+```
+
+日志写到 stderr，最终统计 JSON 写到 stdout。需要分别保存时可以使用 shell 重定向：
+
+```bash
+uv run engrain --analyzer openai analyze --limit 1 >result.json 2>analyze.log
 ```
 
 ## LanguageTool 不可用

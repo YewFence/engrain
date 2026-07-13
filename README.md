@@ -76,6 +76,15 @@ export OPENAI_MODEL="gpt-4.1-mini"
 uv run engrain --analyzer openai check-text "Can you help me to fix this issue in my local?"
 ```
 
+例如，使用 DeepSeek 的 OpenAI-compatible 接口：
+
+```bash
+export OPENAI_API_KEY="..."
+export OPENAI_MODEL="deepseek-v4-pro"
+export OPENAI_BASE_URL="https://api.deepseek.com"
+uv run engrain --analyzer openai check-text "Can you help me to fix this issue in my local?"
+```
+
 也可以通过环境变量持续启用：
 
 ```bash
@@ -83,7 +92,9 @@ export ENGRAIN_ANALYZER="openai"
 uv run engrain check-text "Can you help me to fix this issue in my local?"
 ```
 
-仅设置 `OPENAI_MODEL` 或 `OPENAI_CHAT_MODEL` 不会改变默认分析器；默认始终是离线的 `local`。OpenAI 路径使用官方 Python SDK，以非流式 Chat Completions JSON mode 获取结构化结果，同时保留对 OpenAI-compatible 网关的兼容性。
+仅设置 `OPENAI_MODEL` 或 `OPENAI_CHAT_MODEL` 不会改变默认分析器；默认始终是离线的 `local`。OpenAI 路径使用官方 Python SDK，以流式 Chat Completions JSON mode 获取结构化结果，同时保留对 OpenAI-compatible 网关的兼容性。流式内容会在本地拼接完成后再进行 JSON 校验和落库。
+
+`analyze` 会把批次大小、当前输入、单条耗时和失败原因作为日志写到 stderr。收到首个响应 chunk 时会立即记录；之后每 15 秒输出一次心跳，包含累计 chunk 数和最近一次流式活动时间。最终汇总 JSON 仍写到 stdout，不影响脚本解析。
 
 ### 3. (可选) 接入 LanguageTool
 
@@ -190,6 +201,15 @@ export OPENAI_MODEL="gpt-4.1-mini"
 uv run engrain --analyzer openai analyze
 ```
 
+自定义 OpenAI-compatible endpoint 时，设置 `OPENAI_BASE_URL`。例如使用 DeepSeek：
+
+```bash
+export OPENAI_API_KEY="..."
+export OPENAI_MODEL="deepseek-v4-pro"
+export OPENAI_BASE_URL="https://api.deepseek.com"
+uv run engrain --analyzer openai analyze
+```
+
 可用的环境变量：
 
 | 变量 | 说明 |
@@ -209,6 +229,12 @@ uv run engrain --analyzer openai analyze
 
 ```bash
 uv run engrain --analyzer openai --openai-model gpt-4.1-mini analyze
+```
+
+排查慢请求时，可以先限制为一条。`--openai-timeout` 仍可按模型特点调整，不必为了长推理刻意设得很短：
+
+```bash
+uv run engrain --analyzer openai analyze --limit 1
 ```
 
 ## LanguageTool

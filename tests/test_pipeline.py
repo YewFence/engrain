@@ -375,7 +375,7 @@ class PipelineTest(unittest.TestCase):
                 from engrain import llm
 
                 original_post = llm.post_openai_chat_completions
-                llm.post_openai_chat_completions = lambda config, payload: analyzer_response
+                llm.post_openai_chat_completions = lambda config, payload, **_kwargs: analyzer_response
                 try:
                     events = analyzer.analyze(row, store.candidates_for_input(input_id))
                 finally:

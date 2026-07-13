@@ -5,13 +5,19 @@ import os
 import re
 import stat
 import tempfile
+from types import SimpleNamespace
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from engrain.exporters import export_daily_review, export_handbook, export_weekly_review
 from engrain.db import Store
-from engrain.llm import OpenAIAnalyzerConfig, OpenAIChatAnalyzer, post_openai_chat_completions
+from engrain.llm import (
+    OpenAIAnalyzerConfig,
+    OpenAIChatAnalyzer,
+    post_openai_chat_completions,
+    stream_openai_chat_completions,
+)
 from engrain.models import InputRecord, LearningEvent
 from engrain.privacy import LOCAL_PATH_PLACEHOLDER, public_source_summary_from_stored
 from engrain.sanitize import GENERATED_MARKER, redact_sensitive
@@ -185,7 +191,11 @@ class PrivacyBoundaryTest(unittest.TestCase):
     def test_openai_network_boundary_rechecks_arbitrary_payloads(self) -> None:
         captured: dict[str, object] = {}
 
-        def fake_stream(config: OpenAIAnalyzerConfig, payload: dict[str, object]) -> dict[str, object]:
+        def fake_stream(
+            config: OpenAIAnalyzerConfig,
+            payload: dict[str, object],
+            **_kwargs: object,
+        ) -> dict[str, object]:
             del config
             captured.update(payload)
             return {"choices": [{"message": {"content": '{"events": []}'}}]}
@@ -196,6 +206,50 @@ class PrivacyBoundaryTest(unittest.TestCase):
 
         self.assertNotIn(SECRET_PATH, json.dumps(captured, ensure_ascii=False))
         self.assertIn(LOCAL_PATH_PLACEHOLDER, json.dumps(captured, ensure_ascii=False))
+
+    def test_openai_stream_reports_activity_and_assembles_content(self) -> None:
+        chunks = [
+            SimpleNamespace(
+                choices=[SimpleNamespace(finish_reason=None, delta=SimpleNamespace(content='{"events":'))]
+            ),
+            SimpleNamespace(
+                choices=[SimpleNamespace(finish_reason="stop", delta=SimpleNamespace(content="[]}"))]
+            ),
+        ]
+        client = MagicMock()
+        client.chat.completions.create.return_value = iter(chunks)
+        activity_count = 0
+
+        def record_activity() -> None:
+            nonlocal activity_count
+            activity_count += 1
+
+        with patch("engrain.llm.OpenAI") as openai:
+            openai.return_value.__enter__.return_value = client
+            response = stream_openai_chat_completions(
+                OpenAIAnalyzerConfig(api_key="test", model="gpt-test"),
+                {"model": "gpt-test", "stream": True},
+                on_stream_activity=record_activity,
+            )
+
+        self.assertEqual(activity_count, 2)
+        self.assertEqual(response["choices"][0]["message"]["content"], '{"events":[]}')
+
+    def test_openai_analyzer_requests_streaming_json(self) -> None:
+        analyzer = OpenAIChatAnalyzer(OpenAIAnalyzerConfig(api_key="test", model="gpt-test"))
+        payload = analyzer._request_payload(
+            {
+                "id": 1,
+                "text": "This is a sufficiently long English sentence for analysis.",
+                "source_type": "test",
+                "session_id": "session",
+                "source_id": "message",
+                "source_path": SECRET_PATH,
+            },
+            [],
+        )
+
+        self.assertIs(payload["stream"], True)
 
     def test_weekly_openai_payload_and_response_do_not_expose_paths(self) -> None:
         captured: dict[str, object] = {}

@@ -85,7 +85,7 @@ codex#8d2f56a1c20e44f7
 
 使用 OpenAI 兼容分析器时，请求中会包含当前脱敏用户文本、公开来源摘要和候选问题，不包含全量聊天历史。发送前还会递归检查整个 payload，替换候选问题原始数据等嵌套字段中意外残留的绝对本地路径。
 
-OpenAI 只有在显式选择 `--analyzer openai`、`ENGRAIN_ANALYZER=openai`，或显式选择 OpenAI 周复盘渲染器时才会启用。仅设置模型名不会自动联网。请求通过官方 OpenAI Python SDK 发出，默认使用非流式 Chat Completions JSON mode。
+OpenAI 只有在显式选择 `--analyzer openai`、`ENGRAIN_ANALYZER=openai`，或显式选择 OpenAI 周复盘渲染器时才会启用。仅设置模型名不会自动联网。分析请求通过官方 OpenAI Python SDK 以流式 Chat Completions JSON mode 发出；周复盘渲染请求仍为非流式。
 
 OpenAI 周复盘渲染器遵守同一边界：例句只携带公开来源摘要，完整本地路径不会进入统计 payload。模型返回的 Markdown 在交付和写盘前也会再次过滤本地路径。
 

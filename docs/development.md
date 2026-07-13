@@ -130,7 +130,7 @@ uv run engrain init
 
 ## OpenAI 分析器约束
 
-OpenAI 分析器通过官方 OpenAI Python SDK 发起非流式 Chat Completions JSON mode 请求。响应必须是 JSON 对象，顶层字段为 `events`，每个 event 必须可映射到 `LearningEvent`。
+OpenAI 分析器通过官方 OpenAI Python SDK 发起流式 Chat Completions JSON mode 请求，在本地拼接 `delta.content` 后解析。最终响应必须是 JSON 对象，顶层字段为 `events`，每个 event 必须可映射到 `LearningEvent`。
 
 低价值或误报问题应返回 `ignored: true`，系统会丢弃这类事件。
 
